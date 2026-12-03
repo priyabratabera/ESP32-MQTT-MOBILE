@@ -4,9 +4,10 @@
  */
 
 import type { ConnectionRecord } from '../connections';
+import { deviceFeed } from '../device-feed';
 import { ApiError } from '../errors';
 import type { Alert, Device, DeviceType, Range, Reading, SeriesPoint, Summary, User } from '../types';
-import { ALERT_RULES, dropConnection, publishCommand, refreshConnection } from './hub';
+import { ALERT_RULES, dropConnection, execCode, publishCommand, refreshConnection, sendPower } from './hub';
 import { db, flush, getPassword, loadStore, saveConnections, setPassword, type StoredReading } from './store';
 import { testBroker, type BrokerSettings } from './transport';
 
@@ -257,6 +258,21 @@ export async function directApi<T>(rawPath: string, init?: RequestInit): Promise
       const c = db.connections.find((x) => x.device.id === b);
       if (!c) throw new ApiError(404, 'Device not found');
       return toDevice(c, now);
+    }
+    if (method === 'POST' && a === 'devices' && b && (c2 === 'on' || c2 === 'off' || c2 === 'exec')) {
+      // `b` is the hardware id (e.g. ESP32-001) or the device id, like the API's /devices/:id/on|off|exec
+      // …or the device_id the ESP32 reports, when it differs from the one saved in setup: use the connection it arrived on.
+      const seenOn = Object.entries(deviceFeed.getState().seenOnLink).find(([, ids]) => ids.includes(b))?.[0];
+      const conn = db.connections.find((x) => x.device.hardwareId === b || x.device.id === b) ?? db.connections.find((x) => x.id === seenOn);
+      if (!conn) throw new ApiError(404, `Device ${b} not found`);
+      const hw = conn.device.hardwareId;
+      if (c2 === 'exec') {
+        const code = str(body.code);
+        if (!code.trim() || code.length > 4000) throw new ApiError(400, 'Code must be 1–4000 characters');
+        const timeoutMs = Math.min(60000, Math.max(1000, Number(body.timeoutMs) || 15000));
+        return execCode(hw, code, timeoutMs);
+      }
+      return sendPower(hw, c2 === 'on' ? 'TURN_ON' : 'TURN_OFF');
     }
     if (method === 'GET' && a === 'telemetry' && b === 'series') return series((q.get('range') ?? '24h') as Range, q.get('deviceId'), now);
     if (method === 'GET' && a === 'telemetry' && b === 'latest') return latest(Math.min(500, Math.max(1, Number(q.get('limit') ?? 25))), q.get('deviceId'));

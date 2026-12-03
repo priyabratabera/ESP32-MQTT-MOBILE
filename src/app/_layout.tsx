@@ -70,6 +70,7 @@ function RootStack() {
         <Stack.Screen name="setup/index" options={{ title: 'Device setup' }} />
         <Stack.Screen name="setup/form" options={{ title: 'Add device', presentation: 'modal' }} />
         <Stack.Screen name="settings" options={{ title: 'Account & system' }} />
+        <Stack.Screen name="console" options={{ title: 'Device console' }} />
       </Stack.Protected>
       <Stack.Protected guard={!signedIn}>
         <Stack.Screen name="login" options={{ headerShown: false }} />

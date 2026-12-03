@@ -8,7 +8,7 @@
  */
 
 import type { MqttClient } from 'mqtt/dist/mqtt.esm';
-import type { ConnectionRecord } from '../connections';
+import { commandTemplate, type ConnectionRecord } from '../connections';
 import { deviceFeed, type LinkInfo, type LinkState } from '../device-feed';
 import { ApiError } from '../errors';
 import type { Alert } from '../types';
@@ -46,7 +46,7 @@ function setLinkState(c: ConnectionRecord, state: LinkState, error: string | nul
     deviceId: c.device.hardwareId,
     state,
     error,
-    canCommand: state === 'connected' && !!c.commandTopic,
+    canCommand: state === 'connected' && !!commandTemplate(c),
     since: new Date().toISOString(),
   };
   const l = links.get(c.id);
@@ -130,6 +130,13 @@ function onMessage(c: ConnectionRecord, topic: string, payload: { toString(): st
     return;
   }
   deviceFeed.ingest(topic, data, now, c.id);
+
+  // Remote REPL replies from the firmware (remote_repl.py), matched to the waiting request.
+  const m = data as Record<string, unknown> | null;
+  if (m && typeof m === 'object' && m.command === 'EXEC' && m.source !== 'dashboard') {
+    waiting.get(`${m.device_id}:${m.message_id}`)?.(m);
+    return;
+  }
 
   // Like the server, only store messages for the device registered on this connection.
   const p = data as Record<string, unknown> | null;
@@ -243,10 +250,62 @@ export function linkState(connectionId: string) {
 export async function publishCommand(hardwareId: string, command: Record<string, unknown>) {
   const c = db.connections.find((x) => x.device.hardwareId === hardwareId);
   if (!c) throw new ApiError(404, `Unknown device ${hardwareId}`);
-  if (!c.commandTopic) throw new ApiError(400, 'No command topic configured for this device');
+  const template = commandTemplate(c);
+  if (!template) throw new ApiError(400, 'No command topic configured for this device (set one in Device setup)');
   const l = links.get(c.id);
   if (!l?.client || l.info.state !== 'connected') throw new ApiError(409, 'Broker is not connected');
-  const topic = c.commandTopic.replace(/\{device_id\}/g, hardwareId);
+  const topic = template.replace(/\{device_id\}/g, hardwareId);
   await l.client.publishAsync(topic, JSON.stringify({ device_id: hardwareId, ...command }), { qos: c.qos });
   return { ok: true, topic };
+}
+
+/* ------------------------------------------------------------------ */
+/*  Power and remote REPL (same messages the SensorOps API publishes)    */
+/* ------------------------------------------------------------------ */
+
+let seq = Date.now() % 1_000_000;
+/** EXEC requests waiting for the device's reply, keyed by "<hardwareId>:<message_id>". */
+const waiting = new Map<string, (reply: Record<string, unknown>) => void>();
+
+export type PowerCommand = 'TURN_ON' | 'TURN_OFF';
+
+/** `{"command":"TURN_ON"|"TURN_OFF","message_id",…,"source":"dashboard"}` on the command topic. */
+export async function sendPower(hardwareId: string, command: PowerCommand) {
+  const messageId = ++seq;
+  const sentAt = new Date();
+  const { topic } = await publishCommand(hardwareId, { command, message_id: messageId, timestamp: Math.floor(sentAt.getTime() / 1000), source: 'dashboard' });
+  return { accepted: true, hardwareId, command, messageId, topic, sentAt: sentAt.toISOString() };
+}
+
+export interface ExecReply { ok: boolean; output: string; result: string | null; error: string | null; ms: number | null }
+
+/**
+ * Remote REPL: publish MicroPython code as `{"command":"EXEC","code":…}` and wait for the firmware's
+ * reply (same message_id) on any subscribed topic, normally `<base>/repl`.
+ */
+export async function execCode(hardwareId: string, code: string, timeoutMs = 15000) {
+  const messageId = ++seq;
+  const key = `${hardwareId}:${messageId}`;
+  const started = Date.now();
+  const reply = new Promise<Record<string, unknown> | null>((resolve) => {
+    const timer = setTimeout(() => (waiting.delete(key), resolve(null)), timeoutMs);
+    waiting.set(key, (r) => (clearTimeout(timer), waiting.delete(key), resolve(r)));
+  });
+  let topic: string;
+  try {
+    ({ topic } = await publishCommand(hardwareId, { command: 'EXEC', code, message_id: messageId, timestamp: Math.floor(started / 1000), source: 'dashboard' }));
+  } catch (e) {
+    waiting.get(key)?.({});
+    throw e;
+  }
+  const p = await reply;
+  if (!p) {
+    throw new ApiError(
+      504,
+      `${hardwareId} did not reply within ${Math.round(timeoutMs / 1000)} s. The code was published to ${topic}; the device firmware needs the remote REPL handler to run it and reply, and this phone must be subscribed to the reply topic (e.g. …/repl or …/#).`,
+    );
+  }
+  const str = (v: unknown) => (typeof v === 'string' ? v : v === undefined || v === null ? null : JSON.stringify(v));
+  const r: ExecReply = { ok: p.ok !== false && !p.error, output: str(p.output) ?? '', result: str(p.result), error: str(p.error), ms: typeof p.ms === 'number' ? p.ms : null };
+  return { hardwareId, messageId, topic, roundTripMs: Date.now() - started, ...r };
 }

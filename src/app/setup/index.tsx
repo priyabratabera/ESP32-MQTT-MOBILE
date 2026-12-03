@@ -6,7 +6,7 @@ import IdMismatch from '@/components/IdMismatch';
 import Screen from '@/components/Screen';
 import { Banner, Button, Card, EmptyState, ErrorBanner, Label, Pill, Skeleton, Switch, s } from '@/components/ui';
 import { api } from '@/lib/api';
-import { CONNECTIONS_KEY, type ConnectionRecord } from '@/lib/connections';
+import { CONNECTIONS_KEY, commandTemplate, type ConnectionRecord } from '@/lib/connections';
 import { useDeviceFeed, type LinkState } from '@/lib/device-feed';
 import { timeAgo } from '@/lib/format';
 import { useSession } from '@/lib/session';
@@ -143,8 +143,8 @@ export default function DeviceSetupScreen() {
                   </View>
                   <View>
                     <View style={[s.row, { gap: 5 }]}><Send size={11} color={C.faint} /><Label>Commands</Label></View>
-                    <Text style={{ marginTop: 3, fontSize: 12, color: c.commandTopic ? C.textDim : C.faint, fontFamily: c.commandTopic ? MONO : undefined }}>
-                      {c.commandTopic ?? 'Not configured (controls stay read-only)'}
+                    <Text style={{ marginTop: 3, fontSize: 12, color: commandTemplate(c) ? C.textDim : C.faint, fontFamily: commandTemplate(c) ? MONO : undefined }}>
+                      {commandTemplate(c) ? `${commandTemplate(c)}${c.commandTopic ? '' : ' (auto)'}` : 'Not configured (controls stay read-only)'}
                     </Text>
                   </View>
 

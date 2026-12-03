@@ -31,7 +31,7 @@ export interface StatusPayload {
 
 /** Commands the UI emits. Adjust here to match your firmware's command schema. */
 export type DeviceCommand =
-  | { device_id: string; command: 'power'; state: 'ACTIVE' | 'STANDBY' }
+  | { device_id: string; command: 'power'; state: 'ON' | 'OFF' } // → POST /devices/:id/on|off → {"command":"TURN_ON"|"TURN_OFF"}
   | { device_id: string; command: 'led'; led: LedId; state: 'ON' | 'OFF' };
 
 export interface CommandTransport {
@@ -48,7 +48,17 @@ export const LEDS = [
 ] as const;
 export type LedId = (typeof LEDS)[number]['id'];
 
-export type Switch = { state: 'on' | 'off' | 'unknown'; pending: boolean; error?: string };
+/** `explicit`: the state was confirmed by a command, an ack or an ON/OFF status (not inferred from activity). */
+export type Switch = { state: 'on' | 'off' | 'unknown'; pending: boolean; error?: string; explicit?: boolean };
+
+/**
+ * A device that is online and reporting is on — unless it was explicitly switched off (heartbeats keep
+ * arriving after TURN_OFF, so they must not flip it back) or a command is in flight.
+ */
+function inferOn(p: Switch): Switch {
+  if (p.pending || (p.explicit && p.state === 'off')) return p;
+  return p.state === 'on' ? p : { state: 'on', pending: false };
+}
 export type BrokerState = 'not_configured' | 'connecting' | 'connected' | 'disconnected';
 export type LinkState = 'connecting' | 'connected' | 'reconnecting' | 'disconnected' | 'error' | 'disabled';
 export type SocketState = 'idle' | 'connecting' | 'connected' | 'error';
@@ -158,6 +168,21 @@ function ingest(topic: string, payload: unknown, receivedAt: number = Date.now()
     if (!seen.includes(deviceId)) emit({ ...S(), seenOnLink: { ...S().seenOnLink, [connectionId]: [...seen, deviceId].slice(-10) } });
   }
 
+  // Commands: our own TURN_ON / TURN_OFF echoed back by the broker (source "dashboard"), or the
+  // device acknowledging one. An ack that is not an error confirms the new power state.
+  if (typeof p.command === 'string') {
+    const cmd = p.command.toUpperCase();
+    const echo = p.source === 'dashboard';
+    const failed = typeof p.status === 'string' && /FAIL|ERROR|REJECT/i.test(p.status);
+    const power = cmd === 'TURN_ON' ? 'on' : cmd === 'TURN_OFF' ? 'off' : null;
+    emit({
+      ...S(),
+      ...(!echo && power && !failed ? upsert(deviceId, (d) => ({ ...d, power: { state: power, pending: false, explicit: true } })) : {}),
+      log: log({ kind: 'command', topic, deviceId, payload, note: echo ? 'Delivered via broker' : failed ? 'Device reported failure' : 'Device acknowledged' }, receivedAt),
+    });
+    return;
+  }
+
   if (typeof p.status === 'string') {
     const s = p as unknown as StatusPayload;
     const upper = s.status.toUpperCase();
@@ -170,13 +195,13 @@ function ingest(topic: string, payload: unknown, receivedAt: number = Date.now()
         lastMessageId: isNum(s.message_id) ? s.message_id : d.lastMessageId,
         deviceTimestamp: isNum(s.timestamp) ? s.timestamp : d.deviceTimestamp,
         power:
-          upper === 'STANDBY'
-            ? { state: 'off', pending: false }
-            : upper === 'ONLINE' || upper === 'ACTIVE'
-              ? { state: 'on', pending: false }
+          upper === 'STANDBY' || upper === 'OFF' || upper === 'POWER_OFF'
+            ? { state: 'off', pending: false, explicit: true }
+            : upper === 'ON' || upper === 'POWER_ON' || upper === 'ACTIVE'
+              ? { state: 'on', pending: false, explicit: true }
               : upper === 'OFFLINE' || upper === 'DISCONNECTED'
                 ? { state: 'unknown', pending: false }
-                : d.power,
+                : inferOn(d.power), // ONLINE / heartbeat
       })),
       log: log({ kind: 'status', topic, deviceId, payload }, receivedAt),
     });
@@ -192,6 +217,7 @@ function ingest(topic: string, payload: unknown, receivedAt: number = Date.now()
         sensorType: t.sensor_type ?? d.sensorType,
         telemetry: { ...d.telemetry, ...t, location: { ...d.telemetry?.location, ...t.location } },
         telemetryAt: now,
+        power: inferOn(d.power),
         lastMessageId: isNum(t.message_id) ? t.message_id : d.lastMessageId,
         deviceTimestamp: isNum(t.timestamp) ? t.timestamp : d.deviceTimestamp,
         history: [...d.history, { t: now, temperature: t.temperature, humidity: t.humidity }].slice(-HISTORY_LIMIT),
@@ -215,8 +241,8 @@ async function sendCommand(command: DeviceCommand) {
   emit({ ...S(), ...setSwitch({ state: current?.state ?? 'unknown', pending: true }), log: log({ kind: 'command', topic: 'outgoing', deviceId: id, payload: command }) });
   try {
     await transport.publish(id, command);
-    const on = command.state === 'ON' || command.state === 'ACTIVE';
-    emit({ ...S(), ...setSwitch({ state: on ? 'on' : 'off', pending: false }) });
+    const on = command.state === 'ON';
+    emit({ ...S(), ...setSwitch({ state: on ? 'on' : 'off', pending: false, explicit: true }) });
   } catch (e) {
     emit({ ...S(), ...setSwitch({ state: current?.state ?? 'unknown', pending: false, error: (e as Error).message }) });
   }
@@ -228,6 +254,10 @@ export const deviceFeed = {
   /** Record a payload that was not valid JSON. */
   rejectRaw(topic: string, raw: unknown, receivedAt = Date.now()) {
     emit({ ...S(), log: log({ kind: 'rejected', topic, payload: raw, note: 'Not valid JSON' }, receivedAt) });
+  },
+  /** Forget everything (used on sign-out). */
+  reset() {
+    emit({ socket: 'idle', links: {}, seenOnLink: {}, devices: {}, order: [], log: [] });
   },
   /** Merge stored readings (e.g. last minutes from the DB) into a device's session history. */
   seedHistory(deviceId: string, samples: Sample[]) {
@@ -260,10 +290,6 @@ export const deviceFeed = {
   setCommandTransport(t: CommandTransport | null) {
     transport = t;
   },
-  /** Forget everything (used on sign-out). */
-  reset() {
-    emit({ socket: 'idle', links: {}, seenOnLink: {}, devices: {}, order: [], log: [] });
-  },
   getState: () => S(),
   subscribe: store.subscribe,
 };
@@ -288,13 +314,14 @@ export function mismatchedIds(s: FeedState, link: LinkInfo | undefined): string[
 }
 
 export function linkFor(s: FeedState, deviceId: string | undefined) {
-  return deviceId ? Object.values(s.links).find((l) => l.deviceId === deviceId) : undefined;
+  if (!deviceId) return undefined;
+  // the configured hardware id, else the connection this device_id actually arrived on (id mismatch)
+  return Object.values(s.links).find((l) => l.deviceId === deviceId) ?? Object.values(s.links).find((l) => s.seenOnLink[l.connectionId]?.includes(deviceId));
 }
 
 export function useDeviceFeed<T = FeedState>(selector?: (s: FeedState) => T): T {
   return useStore(store, selector ?? ((s) => s as unknown as T));
 }
-
 
 /* --------------------------- Derived values ------------------------- */
 

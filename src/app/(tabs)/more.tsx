@@ -1,5 +1,5 @@
 import { useRouter } from 'expo-router';
-import { ChevronRight, LogOut, PlugZap, Settings } from 'lucide-react-native';
+import { ChevronRight, LogOut, PlugZap, Settings, SquareTerminal } from 'lucide-react-native';
 import { Alert, Pressable, Text, View } from 'react-native';
 import Logo from '@/components/Logo';
 import Screen from '@/components/Screen';
@@ -47,6 +47,7 @@ export default function MoreScreen() {
 
       <Card>
         <Item icon={PlugZap} label="Device setup" hint="Register devices and their MQTT brokers" onPress={() => router.push('/setup')} />
+        <Item icon={SquareTerminal} label="Device console" hint="Run MicroPython on the ESP32 over Wi-Fi or USB" onPress={() => router.push('/console')} />
         <Item icon={Settings} label="Account & system" hint="Profile, platform health, alert thresholds" onPress={() => router.push('/settings')} last />
       </Card>
 

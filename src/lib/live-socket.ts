@@ -70,7 +70,13 @@ export function useLiveConnection(server: string, enabled: boolean, direct = fal
 
     // Commands go over REST so they are authenticated, validated and auditable server-side.
     deviceFeed.setCommandTransport({
+      // Power goes to /devices/:id/on|off (TURN_ON / TURN_OFF), like the web console; other commands to /mqtt/commands.
+      // In direct mode api() answers these on the phone (direct/api.ts) and publishes to the broker itself.
       publish: async (deviceId, command) => {
+        if (command.command === 'power') {
+          await api(`devices/${encodeURIComponent(deviceId)}/${command.state === 'ON' ? 'on' : 'off'}`, { method: 'POST' });
+          return;
+        }
         const { device_id: _ignored, ...body } = command;
         await api('mqtt/commands', { method: 'POST', body: JSON.stringify({ deviceId, command: body }) });
       },

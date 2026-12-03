@@ -281,20 +281,26 @@ export function PowerControl({ sw, disabled, onToggle }: { sw: SwitchState; disa
       onPress={onToggle}
       disabled={disabled || sw.pending}
       accessibilityRole="button"
-      accessibilityLabel={active ? 'Put ESP32 into standby' : 'Wake ESP32'}
-      style={({ pressed }) => ({ alignItems: 'center', gap: 6, opacity: disabled ? 0.5 : pressed ? 0.8 : 1 })}
+      accessibilityLabel={active ? 'Turn device off' : 'Turn device on'}
+      accessibilityState={{ disabled: disabled || sw.pending, busy: sw.pending }}
+      style={({ pressed }) => ({ alignItems: 'center', gap: 4, maxWidth: 140, opacity: pressed ? 0.8 : 1 })}
     >
       <View
         style={{
-          width: 72, height: 72, borderRadius: 36, borderWidth: 2, alignItems: 'center', justifyContent: 'center',
+          width: 76, height: 76, borderRadius: 38, borderWidth: 2, alignItems: 'center', justifyContent: 'center',
           borderColor: active ? 'rgba(45,212,191,0.7)' : 'rgba(255,255,255,0.15)',
           backgroundColor: active ? 'rgba(20,184,166,0.1)' : 'rgba(255,255,255,0.03)',
           shadowColor: C.brand, shadowOpacity: active ? 0.6 : 0, shadowRadius: 16, shadowOffset: { width: 0, height: 0 },
+          opacity: disabled ? 0.5 : 1,
         }}
       >
         {sw.pending ? <ActivityIndicator color={C.brandSoft} /> : <Power size={30} color={active ? C.brandSoft : C.muted} />}
       </View>
-      <Text style={{ fontSize: 12, fontWeight: '500', color: C.textDim }}>{sw.state === 'unknown' ? 'Power' : active ? 'Standby' : 'Wake'}</Text>
+      <Text style={{ marginTop: 2, fontSize: 12, fontWeight: '500', color: C.textDim }}>{sw.pending ? 'Sending…' : active ? 'Turn off' : 'Turn on'}</Text>
+      <Text style={{ fontSize: 10, letterSpacing: 1, textTransform: 'uppercase', color: active ? C.brandSoft : C.faint }}>
+        {sw.state === 'unknown' ? 'state unknown' : active ? 'is on' : 'is off'}
+      </Text>
+      {sw.error ? <Text style={{ fontSize: 10, lineHeight: 13, color: C.badSoft, textAlign: 'center' }}>{sw.error}</Text> : null}
     </Pressable>
   );
 }

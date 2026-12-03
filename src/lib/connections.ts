@@ -29,3 +29,22 @@ export interface ConnectionRecord {
 }
 
 export const CONNECTIONS_KEY = ['mqtt-connections'] as const;
+
+/**
+ * Command topic template, like the SensorOps server's `commandTemplate`: the configured one, else a
+ * subscribed topic ending in /commands (e.g. smartsense/ESP32-001/commands). On the phone we also
+ * derive it from a wildcard subscription: "smartsense/ESP32-001/#" → "smartsense/ESP32-001/commands".
+ */
+export function commandTemplate(conn: Pick<ConnectionRecord, 'commandTopic' | 'topics'>): string | null {
+  const configured = conn.commandTopic?.trim();
+  if (configured) return configured;
+  const topics = conn.topics.map((t) => t.trim()).filter(Boolean);
+  const explicit = topics.find((t) => /\/commands?$/.test(t) && !/[#+]/.test(t));
+  if (explicit) return explicit;
+  // "smartsense/+/#" → "smartsense/{device_id}/commands" (one + level stands for the device id)
+  const base = topics
+    .map((t) => t.match(/^(.+)\/#$/)?.[1])
+    .map((b) => (b && (b.match(/(^|\/)\+(?=\/|$)/g) ?? []).length === 1 && !b.includes('#') && !/[^/]\+|\+[^/]/.test(b) ? b.replace('+', '{device_id}') : b))
+    .find((b) => b && !/[#+]/.test(b));
+  return base ? `${base}/commands` : null;
+}
