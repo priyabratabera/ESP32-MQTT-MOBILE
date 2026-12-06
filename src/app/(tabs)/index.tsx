@@ -2,12 +2,13 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useQuery } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
 import {
-  Activity, CircleSlash, Cpu, Droplets, Gauge, Lightbulb, MapPin, Network, Power, Radio, Server, Terminal, Thermometer, Wifi,
+  Activity, CircleSlash, Cpu, Droplets, Gauge, Lightbulb, MapPin, Maximize2, Network, Power, Radio, Server, Terminal, Thermometer, Wifi, X,
 } from 'lucide-react-native';
 import { useEffect, useMemo, useState } from 'react';
-import { Pressable, ScrollView, Text, View } from 'react-native';
+import { Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
 import { ArcGauge, LedBulb, PowerControl, Sparkline } from '@/components/charts';
-import { NeonBar, RealtimeChart } from '@/components/classic';
+import { ChartCard, CombinedRealtimeChart, FullScreen, NeonBar, RealtimeChart } from '@/components/classic';
+import { CountryGlobe, Esp32Board, ScanReadout, countryCentroid } from '@/components/device';
 import IdMismatch from '@/components/IdMismatch';
 import Screen from '@/components/Screen';
 import { Bars, Button, Card, CardHeader, CopyText, Label, Pill, Segmented, Switch, s, type IconType } from '@/components/ui';
@@ -62,7 +63,8 @@ type WindowValue = (typeof WINDOWS)[number]['value'];
 function recentValues(d: DeviceState | undefined, field: 'temperature' | 'humidity', now: number, windowMs: number) {
   return (d?.history ?? []).filter((x) => x.t >= now - windowMs && typeof x[field] === 'number').map((x) => x[field] as number);
 }
-interface DeviceRecord { id: string; hardwareId: string; name: string }
+/** Coordinates are resolved by the API from the reported city (absent in direct MQTT mode). */
+interface DeviceRecord { id: string; hardwareId: string; name: string; latitude?: number | null; longitude?: number | null }
 interface ReadingRow { temperature: number | null; humidity: number | null; recordedAt: string }
 const round3 = (v: number | null) => (v === null ? undefined : Math.round(v * 1000) / 1000);
 
@@ -78,6 +80,7 @@ export default function LiveDeviceScreen() {
   const feed = useDeviceFeed();
   const now = useNow();
   const [selected, setSelected] = useState<string | null>(null);
+  const [locked, setLocked] = useState(false);
 
   // configured devices first, then any other device_id seen on a wildcard topic
   const ids = useMemo(() => {
@@ -110,6 +113,14 @@ export default function LiveDeviceScreen() {
 
   const devices = useQuery({ queryKey: ['devices'], queryFn: () => api<DeviceRecord[]>('devices'), refetchInterval: 60_000 });
   const record = devices.data?.find((x) => x.hardwareId === id);
+  // The red "live" dot is shown only while the device is online: an ONLINE/ACTIVE status, or —
+  // when the firmware sends no status — telemetry received within the stale window.
+  const deviceLive = d?.status ? statusTone(d.status) === 'good' : !!d?.telemetryAt && now - d.telemetryAt <= STALE_AFTER_MS;
+  // API coordinates when available; otherwise (direct mode) the centre of the reported country.
+  const coords = record?.latitude != null && record?.longitude != null
+    ? { lat: record.latitude, lon: record.longitude }
+    : countryCentroid(d?.telemetry?.location?.country);
+  const marker = useMemo(() => (coords && deviceLive ? coords : undefined), [coords?.lat, coords?.lon, deviceLive]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Pre-fill trends with the last readings stored in PostgreSQL so charts aren't empty after a restart.
   const recent = useQuery({
@@ -212,7 +223,10 @@ export default function LiveDeviceScreen() {
               fill={['#2563eb', '#60a5fa']}
               digits={DECIMALS}
             />
+            <CombinedRealtimeChart samples={d?.history ?? []} digits={2} />
           </View>
+
+          <MessageStream entries={feed.log} now={now} />
         </>
       ) : (
       <>
@@ -220,8 +234,25 @@ export default function LiveDeviceScreen() {
       {/* ---------------- Device hero ---------------- */}
       <Card style={{ padding: 16, gap: 16 }}>
         <View style={{ position: 'absolute', right: -80, top: -80, width: 220, height: 220, borderRadius: 110, backgroundColor: 'rgba(20,184,166,0.07)' }} />
-        <View style={{ flexDirection: 'row', gap: 14, alignItems: 'flex-start' }}>
-          <View style={{ flex: 1, minWidth: 0, gap: 8 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+          <View
+            style={{
+              borderRadius: 16, borderWidth: 1, padding: 8,
+              borderColor: tele.tone === 'good' ? 'rgba(45,212,191,0.3)' : 'rgba(255,255,255,0.1)',
+              backgroundColor: tele.tone === 'good' ? 'rgba(20,184,166,0.06)' : 'rgba(255,255,255,0.02)',
+              shadowColor: C.brand, shadowOpacity: tele.tone === 'good' ? 0.5 : 0, shadowRadius: 18, shadowOffset: { width: 0, height: 0 },
+            }}
+          >
+            <Esp32Board live={tele.tone === 'good'} width={78} />
+          </View>
+          <PowerControl
+            sw={d?.power ?? { state: 'unknown', pending: false }}
+            disabled={controlsDisabled}
+            onToggle={() => d && deviceFeed.sendCommand({ device_id: d.deviceId, command: 'power', state: d.power.state === 'on' ? 'OFF' : 'ON' })}
+          />
+        </View>
+        <View>
+          <View style={{ minWidth: 0, gap: 8 }}>
             <Text style={{ fontFamily: MONO, fontSize: 22, fontWeight: '600', color: C.textStrong }} numberOfLines={1} adjustsFontSizeToFit>{id ?? 'No device yet'}</Text>
             <View style={[s.row, { flexWrap: 'wrap' }]}>
               {d?.sensorType && <Pill tone="warn" icon={Cpu}>{d.sensorType}</Pill>}
@@ -233,11 +264,6 @@ export default function LiveDeviceScreen() {
               <Text style={{ fontSize: 13, color: d?.power.state === 'on' ? C.brandSoft : d?.power.state === 'off' ? C.warnSoft : C.faint }}>· {mode}</Text>
             </View>
           </View>
-          <PowerControl
-            sw={d?.power ?? { state: 'unknown', pending: false }}
-            disabled={controlsDisabled}
-            onToggle={() => d && deviceFeed.sendCommand({ device_id: d.deviceId, command: 'power', state: d.power.state === 'on' ? 'OFF' : 'ON' })}
-          />
         </View>
 
         {!id && (
@@ -277,14 +303,31 @@ export default function LiveDeviceScreen() {
       {/* ---------------- Location ---------------- */}
       <Card>
         <CardHeader title="Location & network" icon={MapPin} right={loc?.country ? <Text style={{ fontSize: 12, color: C.faint }}>{loc.country}</Text> : undefined} />
+        <View style={{ paddingHorizontal: 16, paddingTop: 12, gap: 12 }}>
+          {/* HUD read-out: reserved row, so it never overlaps the globe or the details */}
+          <View style={{ minHeight: 30 }}>
+            <ScanReadout locked={locked && !!marker} name={record?.name || id || 'Device'} active={!!marker} offline={!!coords && !deviceLive} />
+          </View>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 16 }}>
+            <CountryGlobe country={loc?.country} size={132} marker={marker} onLockChange={setLocked} />
+            <View style={{ flex: 1, minWidth: 0, gap: 10 }}>
+              <View>
+                <Label>City</Label>
+                <Text style={{ marginTop: 2, fontSize: 14, color: C.text }} numberOfLines={1}>{loc?.city ?? '—'}</Text>
+              </View>
+              <View>
+                <Label>Region</Label>
+                <Text style={{ marginTop: 2, fontSize: 14, color: C.text }} numberOfLines={1}>{loc?.region ?? '—'}</Text>
+              </View>
+              <View>
+                <Label>Local IP</Label>
+                <View style={{ marginTop: 2, alignSelf: 'flex-start' }}><CopyText value={loc?.local_ip} /></View>
+              </View>
+            </View>
+          </View>
+        </View>
         <View style={{ paddingVertical: 4 }}>
           <Row k="Device" v={record?.name || id || '—'} />
-          <Row k="City" v={loc?.city ?? '—'} />
-          <Row k="Region" v={loc?.region ?? '—'} />
-          <View style={[s.kv]}>
-            <Text style={s.kvKey}>Local IP</Text>
-            <CopyText value={loc?.local_ip} />
-          </View>
         </View>
       </Card>
 
@@ -371,7 +414,7 @@ export default function LiveDeviceScreen() {
           { icon: Radio, label: 'Telemetry', v: tele.tone === 'good' ? 'Running' : tele.label, tone: tele.tone },
           { icon: Network, label: 'Signal', v: signal ? `${signal.label} · ${t!.rssi} dBm` : 'Unknown', tone: (signal ? (signal.bars >= 3 ? 'good' : signal.bars === 2 ? 'warn' : 'bad') : 'muted') as Tone },
           { icon: canCommand ? Terminal : CircleSlash, label: 'Remote commands', v: canCommand ? 'Enabled' : 'Not available', tone: (canCommand ? 'good' : 'muted') as Tone },
-        ] satisfies Array<{ icon: IconType; label: string; v: string; tone: Tone }>).map((row, i, arr) => (
+        ] satisfies { icon: IconType; label: string; v: string; tone: Tone }[]).map((row, i, arr) => (
           <View key={row.label} style={[s.kv, i < arr.length - 1 && s.divider]}>
             <View style={s.row}>
               <row.icon size={16} color={C.faint} />
@@ -428,23 +471,82 @@ function ClimateCard({
   title: string; icon: IconType; iconColor: string; unit: string; value?: number; min: number; max: number; ticks: number[]; stops: string[];
   st: { min: number; max: number; avg: number } | null; spark: string; tele: { label: string; tone: Tone }; samples: Sample[]; field: 'temperature' | 'humidity';
 }) {
+  const [full, setFull] = useState(false);
+  const { width, height } = useWindowDimensions();
+  const Icon = icon;
+  const statsRow = (big: boolean) => (
+    <View style={big ? { flexDirection: 'row', gap: 10 } : { flexDirection: 'row', borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.06)', paddingVertical: 12, marginTop: 6 }}>
+      {(['min', 'avg', 'max'] as const).map((k) => (
+        <View
+          key={k}
+          style={[{ flex: 1, alignItems: 'center' }, big && { borderRadius: 12, borderWidth: 1, borderColor: 'rgba(255,255,255,0.06)', backgroundColor: 'rgba(255,255,255,0.02)', paddingVertical: 10 }]}
+        >
+          <Label>{k}</Label>
+          <Text style={{ marginTop: 2, fontFamily: MONO, fontSize: big ? 17 : 13, color: C.textDim }}>{st ? st[k].toFixed(DECIMALS) : '—'}</Text>
+        </View>
+      ))}
+    </View>
+  );
   return (
     <Card>
-      <CardHeader title={title} icon={icon} iconColor={iconColor} right={<Pill tone={tele.tone} pulse={tele.tone === 'good'}>{tele.label}</Pill>} />
+      <CardHeader
+        title={title}
+        icon={icon}
+        iconColor={iconColor}
+        right={
+          <View style={[s.row, { gap: 10 }]}>
+            <Pill tone={tele.tone} pulse={tele.tone === 'good'}>{tele.label}</Pill>
+            <Pressable onPress={() => setFull(true)} hitSlop={10} accessibilityRole="button" accessibilityLabel={`${title} full screen`}>
+              <Maximize2 size={16} color={C.faint} />
+            </Pressable>
+          </View>
+        }
+      />
       <View style={{ paddingHorizontal: 16, paddingTop: 10 }}>
         <View style={{ alignItems: 'center' }}>
           <ArcGauge value={value} min={min} max={max} unit={unit} ticks={ticks} stops={stops} digits={DECIMALS} size={230} />
         </View>
         <Sparkline samples={samples} field={field} color={spark} />
-        <View style={{ flexDirection: 'row', borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.06)', paddingVertical: 12, marginTop: 6 }}>
-          {(['min', 'avg', 'max'] as const).map((k) => (
-            <View key={k} style={{ flex: 1, alignItems: 'center' }}>
-              <Label>{k}</Label>
-              <Text style={{ marginTop: 2, fontFamily: MONO, fontSize: 13, color: C.textDim }}>{st ? st[k].toFixed(DECIMALS) : '—'}</Text>
-            </View>
-          ))}
-        </View>
+        {statsRow(false)}
       </View>
+
+      {/* Full screen swaps the sparkline for a large session chart below the dial. */}
+      <FullScreen open={full} onClose={() => setFull(false)} dark>
+        <View style={{ flex: 1, backgroundColor: C.bg, borderRadius: 12, gap: 14 }}>
+          <View style={[s.row, { justifyContent: 'space-between', paddingHorizontal: 4 }]}>
+            <View style={[s.row, { flexShrink: 1 }]}>
+              <Icon size={18} color={iconColor} />
+              <Text style={{ fontSize: 18, fontWeight: '600', color: C.textStrong }}>{title}</Text>
+              <Pill tone={tele.tone} pulse={tele.tone === 'good'}>{tele.label}</Pill>
+            </View>
+            <Pressable onPress={() => setFull(false)} hitSlop={10} accessibilityRole="button" accessibilityLabel="Exit full screen" style={{ padding: 4 }}>
+              <X size={20} color={C.muted} />
+            </Pressable>
+          </View>
+          <ScrollView contentContainerStyle={{ gap: 14 }}>
+            <View style={{ alignItems: 'center' }}>
+              <ArcGauge value={value} min={min} max={max} unit={unit} ticks={ticks} stops={stops} digits={DECIMALS} size={Math.min(width - 60, 340)} />
+            </View>
+            {statsRow(true)}
+            <View style={{ borderRadius: 12, borderWidth: 1, borderColor: 'rgba(255,255,255,0.06)', padding: 4 }}>
+              <ChartCard
+                title={title}
+                subtitle="This session · up to the last 30 minutes · gaps show when the device was offline"
+                seriesName={`${title}, ${unit}`}
+                unit={unit}
+                samples={samples}
+                field={field}
+                color={spark}
+                windowMs={30 * 60_000}
+                digits={DECIMALS}
+                height={Math.max(240, height * 0.36)}
+                full={false}
+                dark
+              />
+            </View>
+          </ScrollView>
+        </View>
+      </FullScreen>
     </Card>
   );
 }

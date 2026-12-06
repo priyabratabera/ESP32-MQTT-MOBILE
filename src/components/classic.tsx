@@ -11,14 +11,16 @@ import { Maximize2, Minimize2 } from 'lucide-react-native';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Modal, Pressable, Text, View, useWindowDimensions, type GestureResponderEvent, type LayoutChangeEvent } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Svg, { Circle, Line, Path, Polygon, Rect, Text as SvgText } from 'react-native-svg';
+import Svg, { Circle, G, Line, Path, Polygon, Rect, Text as SvgText } from 'react-native-svg';
 import type { Sample } from '@/lib/device-feed';
 import { MONO } from '@/lib/theme';
 import { useNow } from '@/lib/time';
 
 type Field = 'temperature' | 'humidity';
 
-const INK = { title: '#1e293b', sub: '#64748b', label: '#64748b', axis: '#cbd5e1', grid: '#eef2f7', legend: '#475569' };
+const LIGHT = { title: '#1e293b', sub: '#64748b', label: '#64748b', axis: '#cbd5e1', grid: '#eef2f7', legend: '#475569', bg: '#fff', tipBg: '#fff', tipBorder: '#cbd5e1', tipText: '#0f172a' };
+const DARK = { title: '#e2e8f0', sub: '#94a3b8', label: '#94a3b8', axis: 'rgba(148,163,184,0.25)', grid: 'rgba(148,163,184,0.08)', legend: '#cbd5e1', bg: 'rgba(255,255,255,0.015)', tipBg: '#0a1120', tipBorder: 'rgba(255,255,255,0.15)', tipText: '#f1f5f9' };
+const INK = LIGHT;
 /** Readings further apart than this are a gap (device offline): the line is broken, not joined. */
 const GAP_MS = 30_000;
 
@@ -78,7 +80,7 @@ export function ChangeTag({ d, digits, light }: { d: number; digits: number; lig
 /*  Full screen                                                         */
 /* ------------------------------------------------------------------ */
 
-function FullScreen({ open, onClose, dark, children }: { open: boolean; onClose: () => void; dark?: boolean; children: ReactNode }) {
+export function FullScreen({ open, onClose, dark, children }: { open: boolean; onClose: () => void; dark?: boolean; children: ReactNode }) {
   const insets = useSafeAreaInsets();
   return (
     <Modal visible={open} animationType="fade" onRequestClose={onClose} statusBarTranslucent>
@@ -89,7 +91,7 @@ function FullScreen({ open, onClose, dark, children }: { open: boolean; onClose:
   );
 }
 
-function ExpandButton({ full, onPress, dark }: { full: boolean; onPress: () => void; dark?: boolean }) {
+export function ExpandButton({ full, onPress, dark }: { full: boolean; onPress: () => void; dark?: boolean }) {
   const Icon = full ? Minimize2 : Maximize2;
   return (
     <Pressable onPress={onPress} hitSlop={10} accessibilityRole="button" accessibilityLabel={full ? 'Exit full screen' : 'Full screen'} style={{ position: 'absolute', right: 12, top: 12, zIndex: 2, padding: 4 }}>
@@ -102,25 +104,31 @@ function ExpandButton({ full, onPress, dark }: { full: boolean; onPress: () => v
 /*  Real-time line chart                                                */
 /* ------------------------------------------------------------------ */
 
-export function RealtimeChart(props: { title: string; seriesName: string; unit: string; samples: Sample[]; field: Field; color?: string; windowMs?: number; digits?: number }) {
+export function RealtimeChart(props: { title: string; seriesName: string; unit: string; samples: Sample[]; field: Field; color?: string; windowMs?: number; digits?: number; dark?: boolean }) {
   const [full, setFull] = useState(false);
   const { height } = useWindowDimensions();
   return (
     <>
       <ChartCard {...props} height={260} full={false} onToggle={() => setFull(true)} />
-      <FullScreen open={full} onClose={() => setFull(false)}>
+      <FullScreen open={full} onClose={() => setFull(false)} dark={props.dark}>
         <ChartCard {...props} height={Math.max(280, height - 260)} full onToggle={() => setFull(false)} />
       </FullScreen>
     </>
   );
 }
 
-function ChartCard({
-  title, seriesName, unit, samples, field, color = '#3b82c4', windowMs = 120_000, digits = 3, height, full, onToggle,
+export function ChartCard({
+  title, seriesName, unit, samples, field, color = '#3b82c4', windowMs = 120_000, digits = 3, height, full, onToggle, dark = false, subtitle,
 }: {
   title: string; seriesName: string; unit: string; samples: Sample[]; field: Field; color?: string; windowMs?: number; digits?: number;
-  height: number; full: boolean; onToggle: () => void;
+  height: number; full: boolean;
+  /** Omit to hide the full-screen button. */
+  onToggle?: () => void;
+  /** Dark styling for use inside the dashboard's dark cards. */
+  dark?: boolean;
+  subtitle?: string;
 }) {
+  const INK = dark ? DARK : LIGHT;
   const now = useNow(1000); // slide the window every second
   const [w, setW] = useState(0);
   const [touchX, setTouchX] = useState<number | null>(null);
@@ -131,6 +139,14 @@ function ChartCard({
   const pts = samples.filter((s) => typeof s[field] === 'number' && s.t >= from - 5000);
   const axis = tightAxis(pts.map((s) => s[field] as number));
   const latest = pts[pts.length - 1];
+  // shown over the plot when the window holds no readings (device silent / not reporting this metric)
+  const empty = (() => {
+    if (pts.some((p) => p.t >= from)) return null;
+    const last = [...samples].reverse().find((p) => typeof p[field] === 'number');
+    if (!last) return `Waiting for the first ${field} reading…`;
+    const mins = Math.floor((now - last.t) / 60_000);
+    return `No new ${field} readings for ${mins >= 1 ? `${mins} min` : `${Math.round((now - last.t) / 1000)} s`}. Last: ${(last[field] as number).toFixed(digits)} at ${hms(last.t)}`;
+  })();
 
   const L = 46, R = 14, T = 8, B = 26;
   const iw = Math.max(1, w - L - R);
@@ -157,11 +173,11 @@ function ChartCard({
   const onTouch = (e: GestureResponderEvent) => setTouchX(e.nativeEvent.locationX);
 
   return (
-    <View style={{ borderRadius: 10, backgroundColor: '#fff', paddingTop: 12, paddingBottom: 6, flex: full ? 1 : undefined }}>
-      <ExpandButton full={full} onPress={onToggle} />
-      <View style={{ paddingHorizontal: 16, paddingRight: 44 }}>
+    <View style={{ borderRadius: 10, backgroundColor: INK.bg, paddingTop: 12, paddingBottom: 6, flex: full ? 1 : undefined }}>
+      {onToggle && <ExpandButton full={full} onPress={onToggle} />}
+      <View style={{ paddingHorizontal: 16, paddingRight: onToggle ? 44 : 16 }}>
         <Text style={{ fontSize: 16, fontWeight: '500', color: INK.title }}>{title}</Text>
-        <Text style={{ fontSize: 13, color: INK.sub }}>Realtime - last {windowMs >= 60_000 ? `${Math.round(windowMs / 60000)} minutes` : `${windowMs / 1000} seconds`}</Text>
+        <Text style={{ fontSize: 13, color: INK.sub }}>{subtitle ?? `Realtime - last ${windowMs >= 60_000 ? `${Math.round(windowMs / 60000)} minutes` : `${windowMs / 1000} seconds`}`}</Text>
       </View>
 
       {/* legend + latest value */}
@@ -226,12 +242,6 @@ function ChartCard({
               </>
             )}
 
-            {!pts.length && (
-              <SvgText x={L + iw / 2} y={T + ih / 2} fontSize={12} fill={INK.label} textAnchor="middle">
-                Waiting for readings…
-              </SvgText>
-            )}
-
             {/* touch read-out */}
             {picked && (
               <>
@@ -242,9 +252,9 @@ function ChartCard({
                   const bx = Math.min(L + iw - bw, Math.max(L, x(picked.t) - bw / 2));
                   return (
                     <>
-                      <Rect x={bx} y={T + 2} width={bw} height={bh} rx={5} fill="#fff" stroke="#cbd5e1" />
-                      <SvgText x={bx + 8} y={T + 16} fontSize={10.5} fill="#64748b">{hms(picked.t)}</SvgText>
-                      <SvgText x={bx + 8} y={T + 32} fontSize={12.5} fontWeight="bold" fill="#0f172a">
+                      <Rect x={bx} y={T + 2} width={bw} height={bh} rx={5} fill={INK.tipBg} stroke={INK.tipBorder} />
+                      <SvgText x={bx + 8} y={T + 16} fontSize={10.5} fill={INK.label}>{hms(picked.t)}</SvgText>
+                      <SvgText x={bx + 8} y={T + 32} fontSize={12.5} fontWeight="bold" fill={INK.tipText}>
                         {`${(picked[field] as number).toFixed(digits)} ${unit}`}
                       </SvgText>
                     </>
@@ -254,7 +264,23 @@ function ChartCard({
             )}
           </Svg>
         )}
+        {empty && <EmptyOverlay text={empty} dark={dark} />}
       </View>
+    </View>
+  );
+}
+
+function EmptyOverlay({ text, dark }: { text: string; dark?: boolean }) {
+  return (
+    <View pointerEvents="none" accessibilityRole="text" style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, alignItems: 'center', justifyContent: 'center', padding: 20 }}>
+      <Text
+        style={{
+          maxWidth: 300, textAlign: 'center', fontSize: 12.5, lineHeight: 17, borderRadius: 6, paddingHorizontal: 12, paddingVertical: 8, overflow: 'hidden',
+          color: dark ? '#cbd5e1' : '#475569', backgroundColor: dark ? 'rgba(10,17,32,0.85)' : '#f8fafc', borderWidth: dark ? 0 : 1, borderColor: '#e2e8f0',
+        }}
+      >
+        {text}
+      </Text>
     </View>
   );
 }
@@ -278,7 +304,7 @@ const SEG_PATH: Record<string, string> = {
 };
 
 export function SevenSegment({ text, color, height = 40, ghost = true }: { text: string; color: string; height?: number; ghost?: boolean }) {
-  const cells: Array<{ ch: string; dot: boolean }> = [];
+  const cells: { ch: string; dot: boolean }[] = [];
   for (const ch of text) {
     if (ch === '.' && cells.length) cells[cells.length - 1].dot = true;
     else cells.push({ ch, dot: false });
@@ -407,6 +433,238 @@ export function NeonBar({
       <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
         <SevenSegment text={scale(lo)} color={CYAN} height={14} ghost={false} />
         <SevenSegment text={scale(hi)} color={CYAN} height={14} ghost={false} />
+      </View>
+    </View>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  Temperature + humidity together (two linked panels, one time axis) */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Fine-grained y-axis for spotting small changes: the scale hugs the data with a little headroom,
+ * down to the sensor's resolution (DHT22: 0.1 °C / 0.1 %).
+ */
+function fineAxis(values: number[], resolution: number) {
+  if (!values.length) return null;
+  const lo = Math.min(...values);
+  const hi = Math.max(...values);
+  const pad = Math.max(resolution * 1.5, (hi - lo) * 0.12);
+  const span = hi - lo + pad * 2;
+  const step = [0.01, 0.02, 0.05, 0.1, 0.2, 0.25, 0.5, 1, 2, 5, 10, 20].find((st) => span / st <= 5) ?? 50;
+  const min = Math.floor((lo - pad) / step + 1e-9) * step;
+  const max = Math.ceil((hi + pad) / step - 1e-9) * step;
+  const decimals = step < 0.1 ? 2 : step < 1 ? 1 : 0;
+  return { min: +min.toFixed(4), max: +max.toFixed(4), step, decimals };
+}
+
+const COMBINED = [
+  { field: 'temperature' as const, label: 'Temperature', unit: '°C', color: '#d9480f', resolution: 0.1 },
+  { field: 'humidity' as const, label: 'Humidity', unit: '%', color: '#1c7ed6', resolution: 0.1 },
+];
+const COMBINED_WINDOWS = [
+  { ms: 2 * 60_000, label: '2 min' },
+  { ms: 10 * 60_000, label: '10 min' },
+  { ms: 30 * 60_000, label: '30 min' },
+];
+
+/**
+ * Temperature and humidity in one chart: two stacked panels that share the time axis and the touch
+ * crosshair, so a change in one can be read against the other at the same moment. Each panel keeps its
+ * own unit and a scale fitted tightly to the data (no dual y-axis on one plot).
+ */
+export function CombinedRealtimeChart({ samples, digits = 2 }: { samples: Sample[]; digits?: number }) {
+  const [full, setFull] = useState(false);
+  const [windowMs, setWindowMs] = useState(COMBINED_WINDOWS[1].ms);
+  const { height } = useWindowDimensions();
+  const common = { samples, digits, windowMs, onWindow: setWindowMs };
+  return (
+    <>
+      <CombinedCard {...common} plotHeight={340} full={false} onToggle={() => setFull(true)} />
+      <FullScreen open={full} onClose={() => setFull(false)}>
+        <CombinedCard {...common} plotHeight={Math.max(320, height - 330)} full onToggle={() => setFull(false)} />
+      </FullScreen>
+    </>
+  );
+}
+
+function CombinedCard({
+  samples, digits, windowMs, onWindow, plotHeight, full, onToggle,
+}: { samples: Sample[]; digits: number; windowMs: number; onWindow: (ms: number) => void; plotHeight: number; full: boolean; onToggle: () => void }) {
+  const now = useNow(1000);
+  const [w, setW] = useState(0);
+  const [touchX, setTouchX] = useState<number | null>(null);
+  const from = now - windowMs;
+  const inRange = samples.filter((s) => s.t >= from - 5000);
+
+  const L = 50, R = 14, T = 20, B = 24, GAP = 26;
+  const iw = Math.max(1, w - L - R);
+  const ph = (plotHeight - T - B - GAP) / 2; // height of each panel
+  const x = (t: number) => L + ((t - from) / windowMs) * iw;
+  const clipX = (t: number) => Math.max(L, Math.min(L + iw, x(t)));
+
+  const panels = COMBINED.map((m, i) => {
+    const pts = inRange.filter((s) => typeof s[m.field] === 'number');
+    const axis = fineAxis(pts.map((s) => s[m.field] as number), m.resolution);
+    const top = T + i * (ph + GAP);
+    const y = (v: number) => (axis ? top + (1 - (v - axis.min) / (axis.max - axis.min)) * ph : top + ph / 2);
+    const segs: Sample[][] = [];
+    pts.forEach((s, k) => {
+      if (k === 0 || s.t - pts[k - 1].t > GAP_MS) segs.push([]);
+      segs[segs.length - 1].push(s);
+    });
+    const line = segs.map((seg) => seg.map((s, k) => `${k ? 'L' : 'M'}${clipX(s.t).toFixed(1)},${y(s[m.field] as number).toFixed(1)}`).join(' ')).join(' ');
+    const areas = segs.map((seg) => `${seg.map((s) => `${clipX(s.t).toFixed(1)},${y(s[m.field] as number).toFixed(1)}`).join(' ')} ${clipX(seg[seg.length - 1].t).toFixed(1)},${top + ph} ${clipX(seg[0].t).toFixed(1)},${top + ph}`);
+    const vals = pts.filter((s) => s.t >= from).map((s) => s[m.field] as number);
+    const st = vals.length ? { now: vals[vals.length - 1], min: Math.min(...vals), max: Math.max(...vals), delta: vals[vals.length - 1] - vals[0] } : null;
+    const ticks: number[] = [];
+    if (axis) for (let v = axis.min; v <= axis.max + axis.step / 2; v += axis.step) ticks.push(+v.toFixed(4));
+    return { m, pts, axis, top, y, line, areas, st, ticks };
+  });
+
+  const empty = panels.every((p) => !p.st)
+    ? samples.length
+      ? `No readings in the last ${COMBINED_WINDOWS.find((o) => o.ms === windowMs)?.label}. Last at ${hms(samples[samples.length - 1].t)}`
+      : 'Waiting for the first reading…'
+    : null;
+
+  // touch: the reading nearest the finger, so both values come from the same moment
+  const picked = (() => {
+    if (touchX === null || !inRange.length) return null;
+    const t = from + ((touchX - L) / iw) * windowMs;
+    let best: Sample | null = null;
+    for (const s of inRange) if (!best || Math.abs(s.t - t) < Math.abs(best.t - t)) best = s;
+    return best && Math.abs(best.t - t) <= GAP_MS ? best : null;
+  })();
+  const onTouch = (e: GestureResponderEvent) => setTouchX(e.nativeEvent.locationX);
+  const ticksX = timeTicks(from, now);
+
+  return (
+    <View style={{ borderRadius: 10, backgroundColor: '#fff', paddingTop: 12, paddingBottom: 6, flex: full ? 1 : undefined }}>
+      <ExpandButton full={full} onPress={onToggle} />
+      <View style={{ paddingHorizontal: 16, paddingRight: 44 }}>
+        <Text style={{ fontSize: 16, fontWeight: '500', color: INK.title }}>Temperature &amp; Humidity</Text>
+        <Text style={{ fontSize: 13, color: INK.sub }}>Realtime · shared time axis · scales fitted to the data so small changes show</Text>
+      </View>
+
+      <View style={{ flexDirection: 'row', gap: 8, paddingHorizontal: 12, marginTop: 10 }} accessibilityLiveRegion="polite">
+        {panels.map(({ m, st }) => (
+          <View key={m.field} style={{ flex: 1, borderRadius: 6, borderWidth: 1, borderColor: '#e2e8f0', backgroundColor: '#f8fafc', paddingHorizontal: 10, paddingVertical: 6 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <View style={{ width: 12, height: 3, borderRadius: 2, backgroundColor: m.color }} />
+              <Text style={{ fontSize: 11, color: INK.sub }}>{m.label}</Text>
+            </View>
+            <Text style={{ fontFamily: MONO, fontSize: 15, fontWeight: '600', color: INK.title }}>
+              {st ? st.now.toFixed(digits) : '—'} <Text style={{ fontSize: 11, fontWeight: '400', color: INK.sub }}>{m.unit}</Text>
+            </Text>
+            <Text style={{ fontFamily: MONO, fontSize: 10, color: INK.sub }} numberOfLines={1}>
+              {st ? `Δ ${st.delta > 0 ? '+' : ''}${st.delta.toFixed(digits)} · range ${(st.max - st.min).toFixed(digits)}` : 'no data'}
+            </Text>
+          </View>
+        ))}
+      </View>
+
+      <View style={{ flexDirection: 'row', alignSelf: 'flex-end', marginTop: 8, marginRight: 12, borderRadius: 6, backgroundColor: '#f1f5f9', padding: 2 }} accessibilityRole="radiogroup" accessibilityLabel="Time window">
+        {COMBINED_WINDOWS.map((o) => {
+          const on = o.ms === windowMs;
+          return (
+            <Pressable
+              key={o.ms}
+              onPress={() => onWindow(o.ms)}
+              accessibilityRole="radio"
+              accessibilityState={{ selected: on }}
+              hitSlop={4}
+              style={{ borderRadius: 4, paddingHorizontal: 10, paddingVertical: 4, backgroundColor: on ? '#fff' : 'transparent' }}
+            >
+              <Text style={{ fontSize: 12, fontWeight: on ? '600' : '400', color: on ? INK.title : INK.sub }}>{o.label}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+
+      <View
+        style={{ height: plotHeight, marginTop: 4, flex: full ? 1 : undefined }}
+        onLayout={(e: LayoutChangeEvent) => setW(Math.round(e.nativeEvent.layout.width))}
+        onStartShouldSetResponder={() => true}
+        onMoveShouldSetResponder={() => true}
+        onResponderGrant={onTouch}
+        onResponderMove={onTouch}
+        onResponderRelease={() => setTouchX(null)}
+        onResponderTerminate={() => setTouchX(null)}
+        accessible
+        accessibilityLabel={`Temperature and humidity over the last ${COMBINED_WINDOWS.find((o) => o.ms === windowMs)?.label}${panels[0].st ? `: temperature ${panels[0].st.now.toFixed(digits)} °C` : ''}${panels[1].st ? `, humidity ${panels[1].st.now.toFixed(digits)} %` : ''}`}
+      >
+        {w > 0 && (
+          <Svg width={w} height={plotHeight}>
+            {panels.map(({ m, axis, top, y, line, areas, pts, st, ticks }, i) => (
+              <G key={m.field}>
+                {/* panel name */}
+                <SvgText x={L} y={top - 6} fontSize={11} fontWeight="500" fill="#334155">{`${m.label} (${m.unit})`}</SvgText>
+                {ticks.map((v) => (
+                  <G key={v}>
+                    <Line x1={L} x2={L + iw} y1={y(v)} y2={y(v)} stroke={INK.grid} />
+                    <SvgText x={L - 6} y={y(v) + 4} fontSize={10.5} fill={INK.label} textAnchor="end">{v.toFixed(axis?.decimals ?? 1)}</SvgText>
+                  </G>
+                ))}
+                {ticksX.map((t) => (
+                  <Line key={t} x1={x(t)} x2={x(t)} y1={top} y2={top + ph} stroke={INK.grid} />
+                ))}
+                <Line x1={L} x2={L} y1={top} y2={top + ph} stroke={INK.axis} />
+                <Line x1={L} x2={L + iw} y1={top + ph} y2={top + ph} stroke={INK.axis} />
+                {areas.map((a, k) => <Polygon key={k} points={a} fill={m.color} fillOpacity={0.07} />)}
+                {line ? <Path d={line} stroke={m.color} strokeWidth={2} fill="none" strokeLinejoin="round" /> : null}
+                {pts.length <= 150 &&
+                  pts.map((s) => (x(s.t) >= L ? <Circle key={s.t} cx={x(s.t)} cy={y(s[m.field] as number)} r={2.2} fill={m.color} stroke="#fff" strokeWidth={1} /> : null))}
+                {/* min / max mark lines */}
+                {st && st.max !== st.min &&
+                  ([['max', st.max, -4], ['min', st.min, 12]] as const).map(([name, v, dy]) => (
+                    <G key={name}>
+                      <Line x1={L} x2={L + iw} y1={y(v)} y2={y(v)} stroke={m.color} strokeOpacity={0.45} strokeDasharray="4 3" />
+                      <SvgText x={L + iw - 4} y={y(v) + dy} fontSize={10} fill={INK.label} textAnchor="end">{`${name} ${v.toFixed(digits)}`}</SvgText>
+                    </G>
+                  ))}
+                {i === panels.length - 1 &&
+                  ticksX.map((t) => (
+                    <SvgText key={`l${t}`} x={x(t)} y={top + ph + 16} fontSize={10.5} fill={INK.label} textAnchor="middle">{hms(t)}</SvgText>
+                  ))}
+              </G>
+            ))}
+
+            {picked && (
+              <>
+                <Line x1={x(picked.t)} x2={x(picked.t)} y1={T} y2={T + 2 * ph + GAP} stroke="#94a3b8" strokeDasharray="4 3" />
+                {panels.map(({ m, y }) =>
+                  typeof picked[m.field] === 'number' ? <Circle key={m.field} cx={x(picked.t)} cy={y(picked[m.field] as number)} r={4.5} fill={m.color} stroke="#fff" strokeWidth={1.5} /> : null,
+                )}
+                {(() => {
+                  const bw = 150, bh = 54;
+                  const bx = Math.min(L + iw - bw, Math.max(L, x(picked.t) - bw / 2));
+                  const by = T + ph + GAP / 2 - bh / 2;
+                  return (
+                    <G>
+                      <Rect x={bx} y={by} width={bw} height={bh} rx={5} fill="#fff" stroke="#cbd5e1" />
+                      <SvgText x={bx + 8} y={by + 15} fontSize={10.5} fill="#64748b">{hms(picked.t)}</SvgText>
+                      {COMBINED.map((m, k) => {
+                        const v = picked[m.field];
+                        return (
+                          <G key={m.field}>
+                            <Rect x={bx + 8} y={by + 25 + k * 15} width={10} height={3} rx={1.5} fill={m.color} />
+                            <SvgText x={bx + 24} y={by + 30 + k * 15} fontSize={11} fill="#475569">{m.label}</SvgText>
+                            <SvgText x={bx + bw - 8} y={by + 30 + k * 15} fontSize={11.5} fontWeight="bold" fill="#0f172a" textAnchor="end">
+                              {`${typeof v === 'number' ? v.toFixed(digits) : '—'} ${m.unit}`}
+                            </SvgText>
+                          </G>
+                        );
+                      })}
+                    </G>
+                  );
+                })()}
+              </>
+            )}
+          </Svg>
+        )}
+        {empty && <EmptyOverlay text={empty} />}
       </View>
     </View>
   );

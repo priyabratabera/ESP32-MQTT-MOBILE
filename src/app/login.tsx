@@ -2,6 +2,7 @@ import { ArrowRight, CircleAlert, Eye, EyeOff, Lock, RadioTower, Server, User } 
 import { useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View, type TextInputInstance } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { SkyBackground, SkyInfo, useLiveSky } from '@/components/login/LiveSky';
 import Logo from '@/components/Logo';
 import { Button, Pill, Switch, s } from '@/components/ui';
 import { useSession } from '@/lib/session';
@@ -30,6 +31,7 @@ export default function LoginScreen() {
   const [error, setError] = useState<string | null>(expired ? 'Your session has expired. Please sign in again.' : null);
   const userRef = useRef<TextInputInstance>(null);
   const pwRef = useRef<TextInputInstance>(null);
+  const sky = useLiveSky();
 
   async function enterDirect() {
     setLoading(true);
@@ -57,13 +59,14 @@ export default function LoginScreen() {
   }
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: C.bg }}>
+    <View style={{ flex: 1, backgroundColor: C.bg }}>
+      {/* ambient glow + the real sky above the viewer right now */}
+      <View pointerEvents="none" style={{ position: 'absolute', top: -120, left: -120, width: 360, height: 360, borderRadius: 180, backgroundColor: 'rgba(20,184,166,0.08)' }} />
+      <View pointerEvents="none" style={{ position: 'absolute', bottom: -140, right: -100, width: 320, height: 320, borderRadius: 160, backgroundColor: 'rgba(212,167,44,0.06)' }} />
+      <SkyBackground sky={sky} />
+    <SafeAreaView style={{ flex: 1 }}>
       <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScrollView contentContainerStyle={{ flexGrow: 1, padding: 20, justifyContent: 'center' }} keyboardShouldPersistTaps="handled">
-          {/* ambient glow */}
-          <View pointerEvents="none" style={{ position: 'absolute', top: -120, left: -120, width: 360, height: 360, borderRadius: 180, backgroundColor: 'rgba(20,184,166,0.08)' }} />
-          <View pointerEvents="none" style={{ position: 'absolute', bottom: -140, right: -100, width: 320, height: 320, borderRadius: 160, backgroundColor: 'rgba(212,167,44,0.06)' }} />
-
           <Logo />
           <View style={{ marginTop: 28 }}>
             <Pill tone="info">Live network telemetry</Pill>
@@ -71,9 +74,12 @@ export default function LoginScreen() {
               Every sensor. Every signal. <Text style={{ color: C.brand }}>One console.</Text>
             </Text>
             <Text style={{ marginTop: 8, fontSize: 14, lineHeight: 20, color: C.muted }}>Sign in to the SensorOps operations console.</Text>
+            <View style={{ marginTop: 12 }}>
+              <SkyInfo sky={sky} />
+            </View>
           </View>
 
-          <View style={{ marginTop: 28, gap: 16 }}>
+          <View style={{ marginTop: 28, gap: 16, borderRadius: 16, borderWidth: 1, borderColor: 'rgba(255,255,255,0.06)', backgroundColor: 'rgba(10,17,32,0.78)', padding: 16 }}>
             {error && (
               <View accessibilityRole="alert" style={[s.banner, { borderColor: TONE.bad.border, backgroundColor: TONE.bad.bg, alignItems: 'flex-start' }]}>
                 <CircleAlert size={16} color={C.badSoft} style={{ marginTop: 1 }} />
@@ -184,5 +190,6 @@ export default function LoginScreen() {
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
+    </View>
   );
 }
