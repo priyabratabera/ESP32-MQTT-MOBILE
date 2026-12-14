@@ -15,7 +15,7 @@ A React Native (Expo) app for the SensorOps ESP32 platform. It is the mobile ver
 | Tab / screen | Web equivalent | Notes |
 |---|---|---|
 | **Login** | `/login` | Adds an **API server** field (e.g. `http://192.168.1.20:4000`), because `localhost` on a phone means the phone itself. |
-| **Live** | `/dashboard` | Device hero with power control, location, temperature/humidity gauges and trends, comfort, LED controls, link health, message stream. Device chips switch between devices. |
+| **Live** | `/dashboard` | Device hero with power control, location, temperature/humidity gauges and trends, comfort, LED controls (manual, Auto chase, Sensor mode), sensor benchmarks, link health, message stream. Device chips switch between devices. |
 | **Devices** → detail | `/dashboard/devices` | Search, status and zone filters, CSV export through the share sheet, and a detail screen with metric/range charts. |
 | **Alerts** | `/dashboard/alerts` | Counts, Open/History views, severity filter, acknowledge. Tab badge shows open alerts. |
 | **Analytics** | `/dashboard/analytics` | Four metric charts (touch to read values), device filter, live ingest stream. |

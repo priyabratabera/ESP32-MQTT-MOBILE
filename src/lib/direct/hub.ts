@@ -138,6 +138,11 @@ function onMessage(c: ConnectionRecord, topic: string, payload: { toString(): st
     return;
   }
 
+  // The device reports its benchmarks in every heartbeat; re-send the saved ones if they differ (like the server).
+  if (m && typeof m === 'object' && typeof m.status === 'string' && m.benchmarks && typeof m.benchmarks === 'object') {
+    resyncBenchmarks(c, m.benchmarks as Record<string, unknown>);
+  }
+
   // Like the server, only store messages for the device registered on this connection.
   const p = data as Record<string, unknown> | null;
   if (!p || typeof p !== 'object' || p.device_id !== c.device.hardwareId) return;
@@ -268,13 +273,38 @@ let seq = Date.now() % 1_000_000;
 const waiting = new Map<string, (reply: Record<string, unknown>) => void>();
 
 export type PowerCommand = 'TURN_ON' | 'TURN_OFF';
+/** Commands the firmware acts on (C++ firmware: main/command_handler.cpp). RESTART reboots the board. */
+export type DeviceCommand = PowerCommand | 'RESTART';
+
+/** LEDs on the board (firmware led_controller): red, green, blue, white. */
+export const LED_NAMES = ['red', 'green', 'blue', 'white'] as const;
+/** MANUAL: each LED switched individually (default, all off at boot). AUTO: chase loop. SENSOR: blink against the benchmarks. */
+export const LED_MODES = ['MANUAL', 'AUTO', 'SENSOR'] as const;
 
 /** `{"command":"TURN_ON"|"TURN_OFF","message_id",…,"source":"dashboard"}` on the command topic. */
-export async function sendPower(hardwareId: string, command: PowerCommand) {
+export async function sendPower(hardwareId: string, command: DeviceCommand | 'LED' | 'SET_MODE' | 'SET_BENCHMARKS', extra: Record<string, string | number | null> = {}) {
   const messageId = ++seq;
   const sentAt = new Date();
-  const { topic } = await publishCommand(hardwareId, { command, message_id: messageId, timestamp: Math.floor(sentAt.getTime() / 1000), source: 'dashboard' });
-  return { accepted: true, hardwareId, command, messageId, topic, sentAt: sentAt.toISOString() };
+  const { topic } = await publishCommand(hardwareId, { command, ...extra, message_id: messageId, timestamp: Math.floor(sentAt.getTime() / 1000), source: 'dashboard' });
+  return { accepted: true, hardwareId, command, ...extra, messageId, topic, sentAt: sentAt.toISOString() };
+}
+
+/** Last time benchmarks were re-sent to a device (hardware id) that reported different ones. */
+const benchResentAt = new Map<string, number>();
+
+/**
+ * The firmware reports the benchmarks it is using; if they differ from the ones saved on the phone (it was
+ * offline, reflashed…), send them again — at most once a minute, like the SensorOps server.
+ */
+function resyncBenchmarks(c: ConnectionRecord, reported: Record<string, unknown>) {
+  const saved = { temperature: c.device.benchmarkTemperature ?? null, humidity: c.device.benchmarkHumidity ?? null };
+  if (saved.temperature === null && saved.humidity === null) return; // nothing saved: the device's own values stand
+  const same = (a: unknown, b: number | null) => (b === null ? a === null || a === undefined : typeof a === 'number' && Math.abs(a - b) < 0.05);
+  if (same(reported.temperature, saved.temperature) && same(reported.humidity, saved.humidity)) return;
+  const hw = c.device.hardwareId;
+  if (Date.now() - (benchResentAt.get(hw) ?? 0) < 60_000) return;
+  benchResentAt.set(hw, Date.now());
+  sendPower(hw, 'SET_BENCHMARKS', saved).catch(() => undefined);
 }
 
 export interface ExecReply { ok: boolean; output: string; result: string | null; error: string | null; ms: number | null }

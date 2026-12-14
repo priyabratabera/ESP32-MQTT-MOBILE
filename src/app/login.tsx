@@ -1,8 +1,9 @@
-import { ArrowRight, CircleAlert, Eye, EyeOff, Lock, RadioTower, Server, User } from 'lucide-react-native';
+import { ArrowRight, CircleAlert, Eye, EyeOff, Lock, RadioTower, Server, ShieldCheck, User } from 'lucide-react-native';
 import { useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View, type TextInputInstance } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { SkyBackground, SkyInfo, useLiveSky } from '@/components/login/LiveSky';
+import NetworkScene from '@/components/login/NetworkScene';
 import Logo from '@/components/Logo';
 import { Button, Pill, Switch, s } from '@/components/ui';
 import { useSession } from '@/lib/session';
@@ -69,17 +70,27 @@ export default function LoginScreen() {
         <ScrollView contentContainerStyle={{ flexGrow: 1, padding: 20, justifyContent: 'center' }} keyboardShouldPersistTaps="handled">
           <Logo />
           <View style={{ marginTop: 28 }}>
-            <Pill tone="info">Live network telemetry</Pill>
+            <Pill tone="info">Live network topology</Pill>
             <Text style={{ marginTop: 14, fontSize: 28, fontWeight: '600', lineHeight: 33, color: C.textStrong, letterSpacing: -0.5 }}>
               Every sensor. Every signal. <Text style={{ color: C.brand }}>One console.</Text>
             </Text>
-            <Text style={{ marginTop: 8, fontSize: 14, lineHeight: 20, color: C.muted }}>Sign in to the SensorOps operations console.</Text>
+            <Text style={{ marginTop: 8, fontSize: 14, lineHeight: 20, color: C.muted }}>
+              Monitor ESP32 devices from the edge to orbit and back. Tap any node to inspect its live link.
+            </Text>
             <View style={{ marginTop: 12 }}>
               <SkyInfo sky={sky} />
             </View>
           </View>
 
-          <View style={{ marginTop: 28, gap: 16, borderRadius: 16, borderWidth: 1, borderColor: 'rgba(255,255,255,0.06)', backgroundColor: 'rgba(10,17,32,0.78)', padding: 16 }}>
+          <View style={{ marginTop: 16 }}>
+            <NetworkScene />
+          </View>
+
+          <View style={{ marginTop: 20, gap: 16, borderRadius: 16, borderWidth: 1, borderColor: 'rgba(255,255,255,0.06)', backgroundColor: 'rgba(10,17,32,0.78)', padding: 16 }}>
+            <View>
+              <Text style={{ fontSize: 22, fontWeight: '600', color: C.textStrong, letterSpacing: -0.3 }}>Welcome back</Text>
+              <Text style={{ marginTop: 4, fontSize: 14, color: C.muted }}>Sign in to the SensorOps operations console.</Text>
+            </View>
             {error && (
               <View accessibilityRole="alert" style={[s.banner, { borderColor: TONE.bad.border, backgroundColor: TONE.bad.bg, alignItems: 'flex-start' }]}>
                 <CircleAlert size={16} color={C.badSoft} style={{ marginTop: 1 }} />
@@ -186,7 +197,18 @@ export default function LoginScreen() {
                 <Text style={{ textAlign: 'center', fontSize: 12, color: C.faint }}>Forgot your password? Contact your platform administrator.</Text>
               </>
             )}
+
+            <View style={[s.row, { gap: 12, borderRadius: 10, borderWidth: 1, borderColor: 'rgba(255,255,255,0.06)', backgroundColor: 'rgba(255,255,255,0.02)', paddingHorizontal: 14, paddingVertical: 12 }]}>
+              <ShieldCheck size={20} color={C.good} />
+              <Text style={{ flex: 1, fontSize: 12, lineHeight: 17, color: C.muted }}>
+                Sessions use signed tokens kept in the phone’s secure storage. Repeated failed attempts are rate-limited.
+              </Text>
+            </View>
           </View>
+
+          <Text style={{ marginTop: 24, textAlign: 'center', fontSize: 11, color: '#475569' }}>
+            © {new Date().getFullYear()} SensorOps Platform · v1.0.0
+          </Text>
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>

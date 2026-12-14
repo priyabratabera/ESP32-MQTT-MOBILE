@@ -47,7 +47,7 @@ export default function MoreScreen() {
 
       <Card>
         <Item icon={PlugZap} label="Device setup" hint="Register devices and their MQTT brokers" onPress={() => router.push('/setup')} />
-        <Item icon={SquareTerminal} label="Device console" hint="Run MicroPython on the ESP32 over Wi-Fi or USB" onPress={() => router.push('/console')} />
+        <Item icon={SquareTerminal} label="Device console" hint="Run console commands on the ESP32 over Wi-Fi or USB" onPress={() => router.push('/console')} />
         <Item icon={Settings} label="Account & system" hint="Profile, platform health, alert thresholds" onPress={() => router.push('/settings')} last />
       </Card>
 

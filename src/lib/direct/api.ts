@@ -7,7 +7,7 @@ import type { ConnectionRecord } from '../connections';
 import { deviceFeed } from '../device-feed';
 import { ApiError } from '../errors';
 import type { Alert, Device, DeviceType, Range, Reading, SeriesPoint, Summary, User } from '../types';
-import { ALERT_RULES, dropConnection, execCode, publishCommand, refreshConnection, sendPower } from './hub';
+import { ALERT_RULES, LED_MODES, LED_NAMES, dropConnection, execCode, publishCommand, refreshConnection, sendPower } from './hub';
 import { db, flush, getPassword, loadStore, saveConnections, setPassword, type StoredReading } from './store';
 import { testBroker, type BrokerSettings } from './transport';
 
@@ -62,6 +62,8 @@ function toDevice(c: ConnectionRecord, now: number): Device {
     batteryLevel: lastWith(list, 'batteryLevel'),
     rssi: lastWith(list, 'rssi'),
     lastSeenAt: iso(seen),
+    benchmarkTemperature: d.benchmarkTemperature ?? null,
+    benchmarkHumidity: d.benchmarkHumidity ?? null,
     latest: last
       ? { temperature: last.temperature, humidity: last.humidity, pressure: last.pressure, co2: last.co2, powerW: last.powerW, recordedAt: new Date(last.t).toISOString() }
       : null,
@@ -259,8 +261,36 @@ export async function directApi<T>(rawPath: string, init?: RequestInit): Promise
       if (!c) throw new ApiError(404, 'Device not found');
       return toDevice(c, now);
     }
-    if (method === 'POST' && a === 'devices' && b && (c2 === 'on' || c2 === 'off' || c2 === 'exec')) {
-      // `b` is the hardware id (e.g. ESP32-001) or the device id, like the API's /devices/:id/on|off|exec
+    if (method === 'PUT' && a === 'devices' && b && c2 === 'benchmarks') {
+      // like the API's PUT /devices/:id/benchmarks: number = set, null = clear, missing = keep;
+      // saved on the phone and published as {"command":"SET_BENCHMARKS",…} (the firmware keeps them in flash)
+      const seenOn = Object.entries(deviceFeed.getState().seenOnLink).find(([, ids]) => ids.includes(b))?.[0];
+      const conn = db.connections.find((x) => x.device.hardwareId === b || x.device.id === b) ?? db.connections.find((x) => x.id === seenOn);
+      if (!conn) throw new ApiError(404, `Device ${b} not found`);
+      const read = (key: 'temperature' | 'humidity', lo: number, hi: number) => {
+        if (!(key in body)) return undefined;
+        const v = (body as Record<string, unknown>)[key];
+        if (v === null) return null;
+        if (typeof v !== 'number' || !Number.isFinite(v) || v < lo || v > hi || Math.round(v * 10) !== v * 10) {
+          throw new ApiError(400, `${key} must be a number from ${lo} to ${hi} with at most one decimal, or null`);
+        }
+        return v;
+      };
+      const t = read('temperature', -40, 80);
+      const h = read('humidity', 0, 100);
+      if (t !== undefined) conn.device.benchmarkTemperature = t;
+      if (h !== undefined) conn.device.benchmarkHumidity = h;
+      await saveConnections();
+      const saved = { temperature: conn.device.benchmarkTemperature ?? null, humidity: conn.device.benchmarkHumidity ?? null };
+      try {
+        const sent = await sendPower(conn.device.hardwareId, 'SET_BENCHMARKS', saved);
+        return { saved, sentToDevice: true, messageId: sent.messageId, topic: sent.topic };
+      } catch (e) {
+        return { saved, sentToDevice: false, error: (e as Error).message };
+      }
+    }
+    if (method === 'POST' && a === 'devices' && b && (c2 === 'on' || c2 === 'off' || c2 === 'exec' || c2 === 'restart' || c2 === 'leds' || c2 === 'led-mode')) {
+      // `b` is the hardware id (e.g. ESP32-001) or the device id, like the API's /devices/:id/on|off|exec|restart|leds/:led/:state|led-mode/:mode
       // …or the device_id the ESP32 reports, when it differs from the one saved in setup: use the connection it arrived on.
       const seenOn = Object.entries(deviceFeed.getState().seenOnLink).find(([, ids]) => ids.includes(b))?.[0];
       const conn = db.connections.find((x) => x.device.hardwareId === b || x.device.id === b) ?? db.connections.find((x) => x.id === seenOn);
@@ -272,7 +302,22 @@ export async function directApi<T>(rawPath: string, init?: RequestInit): Promise
         const timeoutMs = Math.min(60000, Math.max(1000, Number(body.timeoutMs) || 15000));
         return execCode(hw, code, timeoutMs);
       }
-      return sendPower(hw, c2 === 'on' ? 'TURN_ON' : 'TURN_OFF');
+      if (c2 === 'leds') {
+        // one LED (MANUAL mode only): {"command":"LED","led":"white","state":"ON"}; the firmware acks with "mode" and "leds"
+        const name = (d ?? '').toLowerCase();
+        const s = (seg[4] ?? '').toUpperCase();
+        if (!(LED_NAMES as readonly string[]).includes(name)) throw new ApiError(400, `led must be one of ${LED_NAMES.join(', ')}`);
+        if (s !== 'ON' && s !== 'OFF') throw new ApiError(400, 'state must be on or off');
+        return sendPower(hw, 'LED', { led: name, state: s });
+      }
+      if (c2 === 'led-mode') {
+        // MANUAL / AUTO (chase loop) / SENSOR (reserved); the firmware turns every LED off on a change
+        const m = (d ?? '').toUpperCase();
+        if (!(LED_MODES as readonly string[]).includes(m)) throw new ApiError(400, `mode must be one of ${LED_MODES.join(', ')}`);
+        return sendPower(hw, 'SET_MODE', { mode: m });
+      }
+      // RESTART: the C++ firmware acknowledges on <base>/ack, publishes OFFLINE, reboots and comes back ONLINE
+      return sendPower(hw, c2 === 'restart' ? 'RESTART' : c2 === 'on' ? 'TURN_ON' : 'TURN_OFF');
     }
     if (method === 'GET' && a === 'telemetry' && b === 'series') return series((q.get('range') ?? '24h') as Range, q.get('deviceId'), now);
     if (method === 'GET' && a === 'telemetry' && b === 'latest') return latest(Math.min(500, Math.max(1, Number(q.get('limit') ?? 25))), q.get('deviceId'));

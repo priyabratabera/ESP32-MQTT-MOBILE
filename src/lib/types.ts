@@ -26,6 +26,9 @@ export interface Device {
   batteryLevel: number | null;
   rssi: number | null;
   lastSeenAt: string | null;
+  /** SENSOR LED mode benchmarks (null = not set). */
+  benchmarkTemperature?: number | null;
+  benchmarkHumidity?: number | null;
   latest: {
     temperature: number | null;
     humidity: number | null;

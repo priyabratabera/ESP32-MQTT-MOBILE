@@ -12,14 +12,18 @@ import { C, MONO } from '@/lib/theme';
 interface ExecResult { messageId: number; topic: string; roundTripMs: number; ok: boolean; output: string; result: string | null; error: string | null; ms: number | null }
 interface Entry { id: number; device: string; code: string; at: Date; pending: boolean; res?: ExecResult; fail?: string }
 
+/** Commands understood by the C++ firmware's remote console (main/remote_console.cpp). */
 export const SNIPPETS: { label: string; code: string }[] = [
-  { label: 'Firmware', code: 'import os; os.uname()' },
-  { label: 'Files', code: 'import os; os.listdir()' },
-  { label: 'Free memory', code: 'import gc; gc.collect(); gc.mem_free()' },
-  { label: 'CPU MHz', code: 'import machine; machine.freq() // 1_000_000' },
-  { label: 'Wi-Fi config', code: 'import network; network.WLAN(network.STA_IF).ifconfig()' },
-  { label: 'Uptime (s)', code: 'import time; time.ticks_ms() // 1000' },
-  { label: 'Unique ID', code: 'import machine, binascii; binascii.hexlify(machine.unique_id())' },
+  { label: 'Help', code: 'help' },
+  { label: 'Read sensor', code: 'sensor.read_data()' },
+  { label: 'Sensor error', code: 'sensor.last_error' },
+  { label: 'Wi-Fi info', code: 'wifi.get_network_info()' },
+  { label: 'Signal (dBm)', code: 'wifi.get_signal_strength()' },
+  { label: 'IP address', code: 'wifi.get_ip()' },
+  { label: 'Location', code: 'location.get_location()' },
+  { label: 'Free memory', code: 'gc.mem_free()' },
+  { label: 'Uptime (s)', code: 'uptime' },
+  { label: 'Power state', code: 'commands.power_on' },
 ];
 
 export const HISTORY_KEY = 'so.replHistory';
@@ -57,8 +61,8 @@ export function Chip({ label, onPress, disabled, active }: { label: string; onPr
 }
 
 /**
- * Remote REPL over MQTT: code typed here is published to the device's command topic as
- * {"command":"EXEC","code":…}; the firmware's remote_repl handler runs it and replies on <base>/repl.
+ * Remote console over MQTT: the command typed here is published to the device's command topic as
+ * {"command":"EXEC","code":…}; the C++ firmware's remote console runs it and replies on <base>/repl.
  * Server mode: POST /devices/:id/exec. Direct mode: the phone publishes and waits for the reply itself.
  */
 export default function RemoteRepl() {
@@ -135,12 +139,12 @@ export default function RemoteRepl() {
           <Text style={{ fontSize: 13, color: C.muted }}>{conns.isLoading ? 'Loading devices…' : 'No devices yet — add one in Device setup.'}</Text>
         )}
         {conn && !commandTemplate(conn) && (
-          <Text style={{ fontSize: 12, color: C.warnSoft }}>This device has no command topic. Set one in Device setup (e.g. smartsense/{'{device_id}'}/commands) to send code.</Text>
+          <Text style={{ fontSize: 12, color: C.warnSoft }}>This device has no command topic. Set one in Device setup (e.g. smartsense/{'{device_id}'}/commands) to send commands.</Text>
         )}
         <Text style={{ fontSize: 12, lineHeight: 18, color: C.faint }}>
-          Code is published to the device’s command topic as <Text style={{ fontFamily: MONO, color: C.textDim }}>{'{"command":"EXEC","code":"…"}'}</Text> and runs inside
-          the ESP32. The firmware must include <Text style={{ fontFamily: MONO, color: C.textDim }}>firmware/micropython/remote_repl.py</Text>, which replies on{' '}
-          <Text style={{ fontFamily: MONO, color: C.textDim }}>…/repl</Text>. Variables persist between commands, like a normal REPL.
+          Commands are published to the device’s command topic as <Text style={{ fontFamily: MONO, color: C.textDim }}>{'{"command":"EXEC","code":"…"}'}</Text>. The
+          ESP32’s C++ firmware runs them in its remote console and replies on <Text style={{ fontFamily: MONO, color: C.textDim }}>…/repl</Text>. It understands a fixed
+          set of commands (not Python): send <Text style={{ fontFamily: MONO, color: C.textDim }}>help</Text> for the list.
         </Text>
       </Card>
 
@@ -161,7 +165,7 @@ export default function RemoteRepl() {
           nestedScrollEnabled
           accessibilityLabel="Remote REPL output"
         >
-          {entries.length === 0 && <Text style={{ fontFamily: MONO, fontSize: 12.5, color: C.faint }}>Send a Python instruction below — it runs on the device and the result appears here.</Text>}
+          {entries.length === 0 && <Text style={{ fontFamily: MONO, fontSize: 12.5, color: C.faint }}>Send a console command below (try help) — it runs on the device and the result appears here.</Text>}
           {entries.map((e) => (
             <View key={e.id} style={{ marginBottom: 12 }}>
               <View style={{ flexDirection: 'row', gap: 6 }}>
@@ -196,12 +200,12 @@ export default function RemoteRepl() {
               onChangeText={setCode}
               editable={ready}
               multiline
-              placeholder={ready ? 'Python to run on the device, e.g. print("hello")' : 'The device’s broker connection must be up to send code'}
+              placeholder={ready ? 'Console command, e.g. sensor.read_data()  ·  help for the list' : 'The device’s broker connection must be up to send commands'}
               placeholderTextColor={C.faint}
               autoCapitalize="none"
               autoCorrect={false}
               spellCheck={false}
-              accessibilityLabel="Python instruction"
+              accessibilityLabel="Console command"
               style={{
                 flex: 1, minHeight: 44, maxHeight: 160, borderRadius: 10, borderWidth: 1, borderColor: C.borderStrong, backgroundColor: C.bg,
                 paddingHorizontal: 12, paddingVertical: 10, color: C.text, fontFamily: MONO, fontSize: 13, opacity: ready ? 1 : 0.6,
@@ -228,7 +232,7 @@ export default function RemoteRepl() {
           </View>
           {showHistory && <HistoryList items={history} onPick={(h) => (setCode(h), setShowHistory(false))} />}
           <Text style={{ fontSize: 11, lineHeight: 16, color: C.faint }}>
-            Code runs on the device’s main loop — a long or blocking snippet pauses telemetry until it finishes. Replies time out after 15 s.
+            Use the Restart device button on the dashboard to reboot (it asks for confirmation). Replies time out after 15 s.
           </Text>
         </View>
       </Card>

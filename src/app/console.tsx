@@ -11,7 +11,7 @@ import { C } from '@/lib/theme';
 type Mode = 'wifi' | 'usb';
 const MODE_KEY = 'so.consoleMode';
 
-/** Run MicroPython instructions on the ESP32: over Wi-Fi (MQTT remote REPL) or a USB cable on the API host. */
+/** Run console commands on the ESP32: over Wi-Fi (MQTT remote console) or a USB cable on the API host. */
 export default function DeviceConsoleScreen() {
   const { session } = useSession();
   const [mode, setMode] = useState<Mode>('wifi');
@@ -29,7 +29,7 @@ export default function DeviceConsoleScreen() {
   const isAdmin = session?.user.role === 'admin';
   return (
     <Screen>
-      <Text style={s.sub}>Run MicroPython instructions on the ESP32 and see the result.</Text>
+      <Text style={s.sub}>Run console commands on the ESP32 and see the result.</Text>
       <Segmented
         value={mode}
         onChange={choose}
@@ -40,7 +40,7 @@ export default function DeviceConsoleScreen() {
       />
       {!isAdmin ? (
         <Card style={{ padding: 20 }}>
-          <Text style={{ fontSize: 14, color: C.muted }}>Only administrators can run code on devices.</Text>
+          <Text style={{ fontSize: 14, color: C.muted }}>Only administrators can run commands on devices.</Text>
         </Card>
       ) : mode === 'wifi' ? (
         <RemoteRepl />

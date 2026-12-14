@@ -2,21 +2,24 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useQuery } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
 import {
-  Activity, CircleSlash, Cpu, Droplets, Gauge, Lightbulb, MapPin, Maximize2, Network, Power, Radio, Server, Terminal, Thermometer, Wifi, X,
+  Activity, CircleSlash, Cpu, Droplets, Gauge, Lightbulb, MapPin, Maximize2, Network, Power, Radio, Repeat, ScanLine, Server, Terminal, Thermometer, Wifi, X,
 } from 'lucide-react-native';
 import { useEffect, useMemo, useState } from 'react';
-import { Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
+import { Animated, Easing, Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
 import { ArcGauge, LedBulb, PowerControl, Sparkline } from '@/components/charts';
 import { ChartCard, CombinedRealtimeChart, FullScreen, NeonBar, RealtimeChart } from '@/components/classic';
 import { CountryGlobe, Esp32Board, ScanReadout, countryCentroid } from '@/components/device';
 import IdMismatch from '@/components/IdMismatch';
+import BenchmarksCard from '@/components/Benchmarks';
+import RestartControl from '@/components/RestartControl';
 import Screen from '@/components/Screen';
 import { Bars, Button, Card, CardHeader, CopyText, Label, Pill, Segmented, Switch, s, type IconType } from '@/components/ui';
 import { api } from '@/lib/api';
 import {
-  LEDS, STALE_AFTER_MS, brokerSummary, comfortFromDewPoint, deviceFeed, dewPoint, heatIndex, linkFor, signalQuality, useDeviceFeed,
-  type BrokerState, type DeviceState, type LinkState, type LogEntry, type Sample,
+  LEDS, SENSOR_LEDS, STALE_AFTER_MS, brokerSummary, chaseLedAt, liveStatus, comfortFromDewPoint, deviceFeed, dewPoint, heatIndex, linkFor, signalQuality, useDeviceFeed,
+  type BrokerState, type DeviceState, type LedId, type LedMode, type LinkState, type LogEntry, type Sample,
 } from '@/lib/device-feed';
+import { useSession } from '@/lib/session';
 import { C, MONO, type Tone } from '@/lib/theme';
 import { ago, useNow } from '@/lib/time';
 
@@ -36,7 +39,116 @@ const BROKER: Record<BrokerState, { label: string; tone: Tone }> = {
   disconnected: { label: 'MQTT disconnected', tone: 'bad' },
 };
 
+/** The four LED switches. In AUTO the firmware runs a chase loop: the lit LED is worked out from its clock, re-rendered just after each step. */
+function LedCards({ d, controlsDisabled }: { d?: DeviceState; controlsDisabled: boolean }) {
+  const ledMode = d?.ledMode;
+  const manual = !ledMode || ledMode === 'MANUAL';
+  const chase = ledMode === 'AUTO' ? d?.chase : undefined;
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!chase) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = () => {
+      const t = Date.now();
+      setNow(t);
+      const intoStep = (((t - chase.startedAt) % chase.stepMs) + chase.stepMs) % chase.stepMs;
+      timer = setTimeout(tick, chase.stepMs - intoStep + 5); // just after the next step
+    };
+    tick();
+    return () => clearTimeout(timer);
+  }, [chase]);
+  const lit = chase ? chaseLedAt(chase, now) : null;
+
+  // SENSOR mode: the LEDs the device reports as blinking blink here too
+  const sensor = ledMode === 'SENSOR' ? d?.sensorLeds : undefined;
+  const blinking = sensor?.blink ?? [];
+  const [blinkTick, setBlinkTick] = useState(0);
+  const blinkOn = blinkTick % 2 === 0;
+  const blinkKey = blinking.join(',');
+  const periodMs = sensor?.periodMs ?? 500;
+  useEffect(() => {
+    if (!blinkKey) return;
+    const id = setInterval(() => setBlinkTick((n) => n + 1), periodMs);
+    return () => clearInterval(id);
+  }, [blinkKey, periodMs]);
+  const reason = (id: LedId) => {
+    for (const metric of ['temperature', 'humidity'] as const) {
+      const map = SENSOR_LEDS[metric];
+      if (map.above === id && sensor?.[metric] === 'ABOVE') return `${metric} above benchmark`;
+      if (map.below === id && sensor?.[metric] === 'BELOW') return `${metric} below benchmark`;
+    }
+    return null;
+  };
+
+  return (
+    <>
+      {LEDS.map((led) => {
+        const reported = d?.leds[led.id] ?? { state: 'unknown' as const, pending: false };
+        const isBlinking = !!sensor && blinking.includes(led.id);
+        const sw: { state: 'on' | 'off' | 'unknown'; pending: boolean; error?: string } = lit
+          ? { state: lit === led.id ? 'on' : 'off', pending: false }
+          : sensor
+            ? { state: isBlinking && blinkOn ? 'on' : 'off', pending: false }
+            : reported;
+        const why = isBlinking ? reason(led.id) : null;
+        const on = sw.state === 'on';
+        return (
+          <View
+            key={led.id}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 14, borderRadius: 12, borderWidth: 1, padding: 12, borderColor: on ? `${led.color}55` : 'rgba(255,255,255,0.06)', backgroundColor: on ? 'rgba(255,255,255,0.04)' : 'rgba(255,255,255,0.015)' }}
+          >
+            <LedBulb color={led.color} state={sw.state} />
+            <View style={{ flex: 1 }}>
+              <Text style={{ fontSize: 14, fontWeight: '500', color: C.text }}>{led.label}</Text>
+              <Text style={{ fontSize: 12, color: sw.error ? C.badSoft : C.faint }}>
+                {isBlinking ? <Text style={{ fontWeight: '600', color: '#fde68a' }}>Blinking</Text> : (sw.error ?? (sw.pending ? 'Sending…' : on ? 'On' : sw.state === 'off' ? 'Off' : 'State unknown'))}
+                {!manual && <Text style={{ color: C.muted }}> · {why ?? (ledMode === 'AUTO' ? 'Auto mode' : 'Sensor mode')}</Text>}
+              </Text>
+            </View>
+            <Switch
+              on={on}
+              pending={sw.pending}
+              disabled={controlsDisabled || !manual || !!d?.ledModePending}
+              label={`${led.label} ${on ? 'on' : 'off'}`}
+              onChange={(v) => d && deviceFeed.sendCommand({ device_id: d.deviceId, command: 'led', led: led.id, state: v ? 'ON' : 'OFF' })}
+            />
+          </View>
+        );
+      })}
+    </>
+  );
+}
+
+/** Extra switches beside the LEDs; at most one is on. Both off = MANUAL (each LED follows its own switch). */
+const MODE_CARDS: { mode: Exclude<LedMode, 'MANUAL'>; label: string; icon: IconType; on: string; off: string }[] = [
+  { mode: 'AUTO', label: 'Auto mode', icon: Repeat, on: 'On · LEDs light in turn', off: 'Off' },
+  { mode: 'SENSOR', label: 'Sensor mode', icon: ScanLine, on: 'On · LEDs blink against the benchmarks', off: 'Off' },
+];
+
+/** Mode icon; the AUTO one turns slowly while the chase runs. */
+function ModeIcon({ icon: Icon, color, spin }: { icon: IconType; color: string; spin: boolean }) {
+  const [rot] = useState(() => new Animated.Value(0));
+  useEffect(() => {
+    if (!spin) return;
+    rot.setValue(0);
+    const loop = Animated.loop(Animated.timing(rot, { toValue: 1, duration: 4000, easing: Easing.linear, useNativeDriver: true }));
+    loop.start();
+    return () => { loop.stop(); rot.setValue(0); };
+  }, [spin, rot]);
+  const rotate = rot.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] });
+  return (
+    <Animated.View style={{ transform: [{ rotate }] }}>
+      <Icon size={28} color={color} />
+    </Animated.View>
+  );
+}
+
 function telemetryState(d: DeviceState | undefined, now: number): { label: string; tone: Tone } {
+  // the firmware reports a sensor that stopped answering; show that until a newer reading arrives
+  const fault = d?.sensorFault;
+  if (fault && (!d?.telemetryAt || d.telemetryAt < fault.at)) {
+    return { label: `${fault.sensor ?? 'Sensor'} not responding${fault.failures ? ` · ${fault.failures} failed reads` : ''}`, tone: 'bad' };
+  }
   if (!d?.telemetryAt) return { label: 'Waiting for data', tone: 'muted' };
   return now - d.telemetryAt <= STALE_AFTER_MS ? { label: 'Receiving data', tone: 'good' } : { label: `Stale · ${ago(d.telemetryAt, now)}`, tone: 'warn' };
 }
@@ -64,7 +176,15 @@ function recentValues(d: DeviceState | undefined, field: 'temperature' | 'humidi
   return (d?.history ?? []).filter((x) => x.t >= now - windowMs && typeof x[field] === 'number').map((x) => x[field] as number);
 }
 /** Coordinates are resolved by the API from the reported city (absent in direct MQTT mode). */
-interface DeviceRecord { id: string; hardwareId: string; name: string; latitude?: number | null; longitude?: number | null }
+interface DeviceRecord {
+  id: string;
+  hardwareId: string;
+  name: string;
+  latitude?: number | null;
+  longitude?: number | null;
+  benchmarkTemperature?: number | null;
+  benchmarkHumidity?: number | null;
+}
 interface ReadingRow { temperature: number | null; humidity: number | null; recordedAt: string }
 const round3 = (v: number | null) => (v === null ? undefined : Math.round(v * 1000) / 1000);
 
@@ -79,6 +199,8 @@ export default function LiveDeviceScreen() {
   const router = useRouter();
   const feed = useDeviceFeed();
   const now = useNow();
+  const { session } = useSession();
+  const isAdmin = session?.user.role === 'admin';
   const [selected, setSelected] = useState<string | null>(null);
   const [locked, setLocked] = useState(false);
 
@@ -112,10 +234,12 @@ export default function LiveDeviceScreen() {
   };
 
   const devices = useQuery({ queryKey: ['devices'], queryFn: () => api<DeviceRecord[]>('devices'), refetchInterval: 60_000 });
-  const record = devices.data?.find((x) => x.hardwareId === id);
+  const record = devices.data?.find((x) => x.hardwareId === id) ?? (link ? devices.data?.find((x) => x.hardwareId === link.deviceId) : undefined);
   // The red "live" dot is shown only while the device is online: an ONLINE/ACTIVE status, or —
   // when the firmware sends no status — telemetry received within the stale window.
-  const deviceLive = d?.status ? statusTone(d.status) === 'good' : !!d?.telemetryAt && now - d.telemetryAt <= STALE_AFTER_MS;
+  // shown status: OFFLINE as soon as the device goes silent (power cut), not only when the broker says so
+  const status = liveStatus(d, now);
+  const deviceLive = status ? statusTone(status) === 'good' : !!d?.telemetryAt && now - d.telemetryAt <= STALE_AFTER_MS;
   // API coordinates when available; otherwise (direct mode) the centre of the reported country.
   const coords = record?.latitude != null && record?.longitude != null
     ? { lat: record.latitude, lon: record.longitude }
@@ -182,7 +306,7 @@ export default function LiveDeviceScreen() {
             <View style={[s.row, { flexWrap: 'wrap' }]}>
               <Text style={{ fontFamily: MONO, fontSize: 16, fontWeight: '600', color: C.textStrong }}>{id ?? 'No device yet'}</Text>
               {d?.sensorType && <Pill tone="warn" icon={Cpu}>{d.sensorType}</Pill>}
-              <Pill tone={statusTone(d?.status)} pulse={statusTone(d?.status) === 'good'}>{d?.status ?? 'No status yet'}</Pill>
+              <Pill tone={statusTone(status)} pulse={statusTone(status) === 'good'}>{status ?? 'No status yet'}</Pill>
             </View>
             <View style={[s.row, { flexWrap: 'wrap', gap: 6 }]}>
               <MapPin size={13} color={C.muted} />
@@ -193,6 +317,7 @@ export default function LiveDeviceScreen() {
               <Pill tone={tele.tone} pulse={tele.tone === 'good'}>{tele.label}</Pill>
               <Segmented value={windowMs} onChange={changeWindow} options={WINDOWS} scroll />
             </View>
+            <RestartControl device={d} hardwareId={id} online={deviceLive && !controlsDisabled} isAdmin={isAdmin} compact />
             {!id && (
               <Button title="Open device setup" variant="ghost" small onPress={() => router.push('/setup')} style={{ alignSelf: 'flex-start' }} />
             )}
@@ -226,6 +351,8 @@ export default function LiveDeviceScreen() {
             <CombinedRealtimeChart samples={d?.history ?? []} digits={2} />
           </View>
 
+          <BenchmarksCard hardwareId={id} device={d} saved={{ temperature: record?.benchmarkTemperature ?? null, humidity: record?.benchmarkHumidity ?? null }} />
+
           <MessageStream entries={feed.log} now={now} />
         </>
       ) : (
@@ -245,18 +372,21 @@ export default function LiveDeviceScreen() {
           >
             <Esp32Board live={tele.tone === 'good'} width={78} />
           </View>
-          <PowerControl
-            sw={d?.power ?? { state: 'unknown', pending: false }}
-            disabled={controlsDisabled}
-            onToggle={() => d && deviceFeed.sendCommand({ device_id: d.deviceId, command: 'power', state: d.power.state === 'on' ? 'OFF' : 'ON' })}
-          />
+          <View style={{ alignItems: 'center', gap: 12 }}>
+            <PowerControl
+              sw={d?.power ?? { state: 'unknown', pending: false }}
+              disabled={controlsDisabled}
+              onToggle={() => d && deviceFeed.sendCommand({ device_id: d.deviceId, command: 'power', state: d.power.state === 'on' ? 'OFF' : 'ON' })}
+            />
+            <RestartControl device={d} hardwareId={id} online={deviceLive && !controlsDisabled} isAdmin={isAdmin} />
+          </View>
         </View>
         <View>
           <View style={{ minWidth: 0, gap: 8 }}>
             <Text style={{ fontFamily: MONO, fontSize: 22, fontWeight: '600', color: C.textStrong }} numberOfLines={1} adjustsFontSizeToFit>{id ?? 'No device yet'}</Text>
             <View style={[s.row, { flexWrap: 'wrap' }]}>
               {d?.sensorType && <Pill tone="warn" icon={Cpu}>{d.sensorType}</Pill>}
-              <Pill tone={statusTone(d?.status)} pulse={statusTone(d?.status) === 'good'}>{d?.status ?? 'No status yet'}</Pill>
+              <Pill tone={statusTone(status)} pulse={statusTone(status) === 'good'}>{status ?? 'No status yet'}</Pill>
             </View>
             <View style={[s.row, { gap: 6, flexWrap: 'wrap' }]}>
               <MapPin size={13} color={C.muted} />
@@ -375,31 +505,35 @@ export default function LiveDeviceScreen() {
           subtitle={canCommand ? 'Toggle to publish a command to the device' : link && link.state === 'connected' ? 'Read-only — set a command topic in Device setup to enable control' : 'Read-only until the broker connection is up'}
         />
         <View style={{ padding: 12, gap: 10 }}>
-          {LEDS.map((led) => {
-            const sw = d?.leds[led.id] ?? { state: 'unknown' as const, pending: false };
-            const on = sw.state === 'on';
+          <LedCards d={d} controlsDisabled={controlsDisabled} />
+          {MODE_CARDS.map((m) => {
+            const ledMode = d?.ledMode;
+            const active = (d?.ledModePending ?? ledMode) === m.mode;
             return (
               <View
-                key={led.id}
-                style={{ flexDirection: 'row', alignItems: 'center', gap: 14, borderRadius: 12, borderWidth: 1, padding: 12, borderColor: on ? `${led.color}55` : 'rgba(255,255,255,0.06)', backgroundColor: on ? 'rgba(255,255,255,0.04)' : 'rgba(255,255,255,0.015)' }}
+                key={m.mode}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 14, borderRadius: 12, borderWidth: 1, padding: 12, borderColor: active ? 'rgba(45,212,191,0.4)' : 'rgba(255,255,255,0.06)', backgroundColor: active ? 'rgba(20,184,166,0.06)' : 'rgba(255,255,255,0.015)' }}
               >
-                <LedBulb color={led.color} state={sw.state} />
+                <View style={{ width: 36, height: 48, alignItems: 'center', justifyContent: 'center' }}>
+                  <ModeIcon icon={m.icon} color={active ? C.brandSoft : C.faint} spin={active && m.mode === 'AUTO'} />
+                </View>
                 <View style={{ flex: 1 }}>
-                  <Text style={{ fontSize: 14, fontWeight: '500', color: C.text }}>{led.label}</Text>
-                  <Text style={{ fontSize: 12, color: sw.error ? C.badSoft : C.faint }}>
-                    {sw.error ?? (sw.pending ? 'Sending…' : on ? 'On' : sw.state === 'off' ? 'Off' : 'State unknown')}
+                  <Text style={{ fontSize: 14, fontWeight: '500', color: C.text }}>{m.label}</Text>
+                  <Text style={{ fontSize: 12, color: C.faint }}>
+                    {d?.ledModePending === m.mode ? 'Sending…' : !ledMode ? 'State unknown' : active ? m.on : m.off}
                   </Text>
                 </View>
                 <Switch
-                  on={on}
-                  pending={sw.pending}
+                  on={!!ledMode && active}
+                  pending={!!d?.ledModePending}
                   disabled={controlsDisabled}
-                  label={`${led.label} ${on ? 'on' : 'off'}`}
-                  onChange={(v) => d && deviceFeed.sendCommand({ device_id: d.deviceId, command: 'led', led: led.id, state: v ? 'ON' : 'OFF' })}
+                  label={`${m.label} ${active ? 'on' : 'off'}`}
+                  onChange={(v) => d && deviceFeed.sendCommand({ device_id: d.deviceId, command: 'mode', mode: v ? m.mode : 'MANUAL' })}
                 />
               </View>
             );
           })}
+          {d?.ledModeError ? <Text style={{ fontSize: 12, color: C.badSoft }}>{d.ledModeError}</Text> : null}
         </View>
       </Card>
 
@@ -407,7 +541,7 @@ export default function LiveDeviceScreen() {
       <Card>
         <CardHeader title="Link health" icon={Activity} />
         {([
-          { icon: Cpu, label: 'Device status', v: d?.status ?? 'No status yet', tone: statusTone(d?.status) },
+          { icon: Cpu, label: 'Device status', v: status ?? 'No status yet', tone: statusTone(status) },
           { icon: Power, label: 'ESP32 mode', v: mode.replace(' mode', ''), tone: (d?.power.state === 'on' ? 'good' : d?.power.state === 'off' ? 'warn' : 'muted') as Tone },
           { icon: Wifi, label: 'Wi-Fi', v: t?.wifi_connected === undefined ? 'Unknown' : t.wifi_connected ? 'Connected' : 'Disconnected', tone: (t?.wifi_connected === undefined ? 'muted' : t.wifi_connected ? 'good' : 'bad') as Tone },
           { icon: Server, label: 'MQTT broker', v: linkView.label, tone: linkView.tone },
@@ -425,6 +559,9 @@ export default function LiveDeviceScreen() {
         ))}
         {link?.error && link.state !== 'connected' && <Text style={{ paddingHorizontal: 16, paddingBottom: 12, fontSize: 12, color: C.badSoft }}>{link.error}</Text>}
       </Card>
+
+      {/* ---------------- Sensor benchmarks ---------------- */}
+      <BenchmarksCard hardwareId={id} device={d} saved={{ temperature: record?.benchmarkTemperature ?? null, humidity: record?.benchmarkHumidity ?? null }} />
 
       <MessageStream entries={feed.log} now={now} />
       </>
@@ -552,7 +689,7 @@ function ClimateCard({
 }
 
 function MessageStream({ entries, now }: { entries: LogEntry[]; now: number }) {
-  const KIND: Record<LogEntry['kind'], Tone> = { telemetry: 'info', status: 'good', command: 'warn', rejected: 'bad' };
+  const KIND: Record<LogEntry['kind'], Tone> = { telemetry: 'info', status: 'good', command: 'warn', sensor: 'bad', rejected: 'bad' };
   const [open, setOpen] = useState<number | null>(null);
   const shown = entries.slice(0, 25);
   return (

@@ -25,7 +25,12 @@ export interface ConnectionRecord {
   enabled: boolean;
   lastConnectedAt: string | null;
   lastError: string | null;
-  device: { id: string; hardwareId: string; name: string; type: DeviceType; location: string; zone: string; status: string; lastSeenAt: string | null };
+  device: {
+    id: string; hardwareId: string; name: string; type: DeviceType; location: string; zone: string; status: string; lastSeenAt: string | null;
+    /** SENSOR LED mode benchmarks (direct mode keeps them here; the server keeps them on the device record). */
+    benchmarkTemperature?: number | null;
+    benchmarkHumidity?: number | null;
+  };
 }
 
 export const CONNECTIONS_KEY = ['mqtt-connections'] as const;
